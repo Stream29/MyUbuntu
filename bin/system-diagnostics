@@ -1,0 +1,924 @@
+#!/usr/bin/python3
+"""Zero-overlap hardware & kernel diagnostics for MySettings (ThinkPad fan, C-states/RC6, PSI, zram, USB-C PD, sleep inhibitors)."""
+
+from __future__ import annotations
+
+import errno
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+_BRACKET_RE = re.compile(r"\[([^\]]+)\]")
+
+
+def _fs_root() -> Path:
+    return Path(os.environ.get("SYS_DIAG_ROOT", "/"))
+
+
+def _runtime_dir() -> Path:
+    raw = (
+        os.environ.get("SYS_DIAG_RUNTIME_DIR")
+        or os.environ.get("XDG_RUNTIME_DIR")
+        or f"/tmp/mysettings-{os.getuid()}"
+    )
+    d = Path(raw)
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return d
+
+
+def _write_json_0600(path: Path, obj: object) -> None:
+    tmp = path.with_suffix(".tmp")
+    payload = json.dumps(obj)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(payload)
+    os.replace(tmp, path)
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def _read_int(path: Path) -> int | None:
+    raw = _read_text(path)
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _update_ring(path: Path, now_epoch: float, value: float, max_age_sec: float = 180.0) -> list[tuple[float, float]]:
+    ring: list[tuple[float, float]] = []
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                for item in raw:
+                    if isinstance(item, list) and len(item) == 2:
+                        ring.append((float(item[0]), float(item[1])))
+        except (OSError, ValueError, TypeError):
+            ring = []
+
+    cutoff = now_epoch - max_age_sec
+    ring = [(t, v) for t, v in ring if cutoff <= t <= now_epoch + 2.0]
+    if ring and abs(now_epoch - ring[-1][0]) < 0.4:
+        ring[-1] = (now_epoch, value)
+    else:
+        ring.append((now_epoch, value))
+    _write_json_0600(path, [[round(t, 2), round(v, 3)] for t, v in ring[-300:]])
+    return ring
+
+
+def _emit_series(points: list[tuple[float, float]]) -> None:
+    if points:
+        encoded = " ".join(f"{t:.1f}:{v:.2f}" for t, v in points)
+        print(f"@series {encoded}")
+
+
+def cmd_fan() -> int:
+    root = _fs_root()
+    now_epoch = time.time()
+    rpm: int | None = None
+    level = "auto"
+
+    ibm_fan = _read_text(root / "proc" / "acpi" / "ibm" / "fan")
+    if ibm_fan:
+        for line in ibm_fan.splitlines():
+            if ":" not in line:
+                continue
+            k, v = [p.strip() for p in line.split(":", 1)]
+            if k == "speed":
+                try:
+                    rpm = int(v)
+                except ValueError:
+                    pass
+            elif k == "level" and v:
+                level = v
+
+    if rpm is None:
+        hwmon_root = root / "sys" / "class" / "hwmon"
+        if hwmon_root.is_dir():
+            for hm in sorted(hwmon_root.glob("hwmon*")):
+                if (_read_text(hm / "name") or "") == "thinkpad":
+                    rpm = _read_int(hm / "fan1_input")
+                    if rpm is not None:
+                        break
+
+    if rpm is None:
+        print("N/A\nNo ThinkPad fan sensor detected\n@value none")
+        return 0
+
+    zones: list[int] = []
+    ibm_therm = _read_text(root / "proc" / "acpi" / "ibm" / "thermal")
+    if ibm_therm and ":" in ibm_therm:
+        _, vals = ibm_therm.split(":", 1)
+        for tok in vals.split():
+            try:
+                t = int(tok)
+                if t > 0:
+                    zones.append(t)
+            except ValueError:
+                continue
+
+    ring = _update_ring(_runtime_dir() / "mysettings-diag-fan.json", now_epoch, float(rpm), max_age_sec=180.0)
+    headline = f"{rpm} RPM" if rpm > 0 else "0 RPM (Passive)"
+    zone_str = f" · Chassis zones: {' / '.join(f'{z}°C' for z in zones)}" if zones else ""
+    print(headline)
+    print(f"Level: {level}{zone_str}")
+    print(f"@value {rpm}")
+    _emit_series(ring)
+    return 0
+
+
+def _sample_cstate_and_gt(root: Path) -> dict[str, object]:
+    cpu_base = root / "sys" / "devices" / "system" / "cpu"
+    cpu_dirs = sorted(p for p in cpu_base.glob("cpu[0-9]*") if p.is_dir()) if cpu_base.is_dir() else []
+    ncpu = max(1, len(cpu_dirs))
+
+    c_us: dict[str, int] = {}
+    for cdir in cpu_dirs:
+        cpuidle = cdir / "cpuidle"
+        if not cpuidle.is_dir():
+            continue
+        for st in sorted(cpuidle.glob("state*")):
+            nm = _read_text(st / "name") or st.name
+            us = _read_int(st / "time") or 0
+            c_us[nm] = c_us.get(nm, 0) + us
+
+    gt_ms: dict[str, int] = {}
+    drm_root = root / "sys" / "class" / "drm"
+    if drm_root.is_dir():
+        for gt_idle in sorted(drm_root.glob("card*/device/tile*/gt*/gtidle")):
+            nm = _read_text(gt_idle / "name") or gt_idle.parent.name
+            ms = _read_int(gt_idle / "idle_residency_ms")
+            if ms is not None:
+                gt_ms[nm] = ms
+
+    return {"mono": time.monotonic(), "ncpu": ncpu, "c_us": c_us, "gt_ms": gt_ms}
+
+
+def cmd_cstate() -> int:
+    root = _fs_root()
+    rt = _runtime_dir()
+    snap_path = rt / "mysettings-diag-cstate-snap.json"
+    ring_path = rt / "mysettings-diag-cstate-ring.json"
+
+    cur = _sample_cstate_and_gt(root)
+    prev: dict[str, object] | None = None
+    if snap_path.is_file():
+        try:
+            loaded = json.loads(snap_path.read_text(encoding="utf-8"))
+            age = float(cur["mono"]) - float(loaded["mono"])  # type: ignore[arg-type]
+            if 0.15 <= age <= 15.0:
+                prev = loaded
+        except (OSError, ValueError, KeyError, TypeError):
+            prev = None
+
+    if prev is None:
+        prev = cur
+        time.sleep(0.18)
+        cur = _sample_cstate_and_gt(root)
+
+    _write_json_0600(snap_path, cur)
+
+    now_epoch = time.time()
+    dt = max(0.05, float(cur["mono"]) - float(prev["mono"]))  # type: ignore[arg-type]
+    ncpu = max(1, int(cur["ncpu"]))  # type: ignore[arg-type]
+    prev_c: dict[str, int] = {k: int(v) for k, v in dict(prev.get("c_us", {})).items()}  # type: ignore[arg-type]
+    cur_c: dict[str, int] = {k: int(v) for k, v in dict(cur.get("c_us", {})).items()}  # type: ignore[arg-type]
+    prev_gt: dict[str, int] = {k: int(v) for k, v in dict(prev.get("gt_ms", {})).items()}  # type: ignore[arg-type]
+    cur_gt: dict[str, int] = {k: int(v) for k, v in dict(cur.get("gt_ms", {})).items()}  # type: ignore[arg-type]
+
+    c_pct: dict[str, float] = {}
+    for nm, val_now in cur_c.items():
+        delta = max(0, val_now - prev_c.get(nm, val_now))
+        c_pct[nm] = min(100.0, (delta / (dt * 1_000_000.0 * ncpu)) * 100.0)
+
+    # Deep sleep = all states deeper than POLL and C1*
+    deep_pct = min(
+        100.0,
+        sum(pct for nm, pct in c_pct.items() if nm != "POLL" and not nm.startswith("C1")),
+    )
+
+    gt_parts: list[str] = []
+    for nm, val_now in sorted(cur_gt.items()):
+        delta_ms = max(0, val_now - prev_gt.get(nm, val_now))
+        pct = min(100.0, (delta_ms / (dt * 1000.0)) * 100.0)
+        label = "RC6" if "gt0" in nm else "MC6" if "gt1" in nm else nm
+        gt_parts.append(f"{label} {pct:.0f}%")
+
+    c_parts = [
+        f"{nm.replace('_ACPI', '')} {pct:.0f}%"
+        for nm, pct in sorted(c_pct.items(), reverse=True)
+        if nm != "POLL"
+    ]
+    sub_sections = [" · ".join(c_parts)] if c_parts else []
+    if gt_parts:
+        sub_sections.append(" · ".join(gt_parts))
+
+    ring = _update_ring(ring_path, now_epoch, deep_pct, max_age_sec=180.0)
+    print(f"{deep_pct:.0f}% Deep C-State")
+    print("  |  ".join(sub_sections) if sub_sections else "Hardware idle residency")
+    print(f"@value {deep_pct:.2f}")
+    _emit_series(ring)
+    return 0
+
+
+def _parse_psi_file(path: Path) -> tuple[float, int]:
+    raw = _read_text(path) or ""
+    avg10 = 0.0
+    total_us = 0
+    for line in raw.splitlines():
+        if line.startswith("some "):
+            for tok in line.split()[1:]:
+                if tok.startswith("avg10="):
+                    avg10 = float(tok.split("=", 1)[1])
+                elif tok.startswith("total="):
+                    total_us = int(tok.split("=", 1)[1])
+            break
+    return avg10, total_us
+
+
+def cmd_psi() -> int:
+    root = _fs_root()
+    rt = _runtime_dir()
+    snap_path = rt / "mysettings-diag-psi-snap.json"
+    ring_path = rt / "mysettings-diag-psi-ring.json"
+
+    now_mono = time.monotonic()
+    now_epoch = time.time()
+    psi_dir = root / "proc" / "pressure"
+    cur_totals: dict[str, int] = {}
+    avg10s: dict[str, float] = {}
+    for kind in ("cpu", "memory", "io"):
+        a10, tot = _parse_psi_file(psi_dir / kind)
+        avg10s[kind] = a10
+        cur_totals[kind] = tot
+
+    live_pcts = dict(avg10s)
+    if snap_path.is_file():
+        try:
+            loaded = json.loads(snap_path.read_text(encoding="utf-8"))
+            dt = now_mono - float(loaded["mono"])
+            if 0.15 <= dt <= 15.0:
+                prev_tot = loaded["totals"]
+                for kind in ("cpu", "memory", "io"):
+                    du = max(0, cur_totals[kind] - int(prev_tot.get(kind, cur_totals[kind])))
+                    live_pcts[kind] = min(100.0, (du / (dt * 1_000_000.0)) * 100.0)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    _write_json_0600(snap_path, {"mono": now_mono, "totals": cur_totals})
+
+    peak = max(live_pcts.values())
+    ring = _update_ring(ring_path, now_epoch, peak, max_age_sec=180.0)
+    headline = f"{peak:.1f}% Peak Stall" if peak >= 0.05 else "0.0% (No Stall)"
+    print(headline)
+    print(
+        f"Live: CPU {live_pcts['cpu']:.1f}% · Mem {live_pcts['memory']:.1f}% · IO {live_pcts['io']:.1f}%"
+        f"  |  10s avg: {avg10s['cpu']:.1f}% / {avg10s['memory']:.1f}% / {avg10s['io']:.1f}%"
+    )
+    print(f"@value {peak:.2f}")
+    _emit_series(ring)
+    return 0
+
+
+def cmd_zram() -> int:
+    root = _fs_root()
+    raw = _read_text(root / "sys" / "block" / "zram0" / "mm_stat")
+    if not raw:
+        print("Inactive\nzram0 is not enabled\n@value none")
+        return 0
+
+    cols = [int(x) for x in raw.split()]
+    orig = cols[0] if len(cols) > 0 else 0
+    mem_used = cols[2] if len(cols) > 2 else 0
+    same_pages = cols[5] if len(cols) > 5 else 0
+
+    if orig <= 0 or mem_used <= 0:
+        print("Idle (0 GB)\nzram0 active · No pages swapped out yet")
+        return 0
+
+    ratio = orig / mem_used
+    saved_gb = max(0.0, orig - mem_used) / 1_000_000_000.0
+    orig_gb = orig / 1_000_000_000.0
+    used_gb = mem_used / 1_000_000_000.0
+    print(f"{ratio:.2f}× · Saved {saved_gb:.1f} GB")
+    print(f"{orig_gb:.2f} GB swap stored in {used_gb:.2f} GB RAM · {same_pages:,} zero-filled pages")
+    return 0
+
+
+def _active_bracket(raw: str | None, fallback: str = "auto") -> str:
+    if not raw:
+        return fallback
+    m = _BRACKET_RE.search(raw)
+    return m.group(1) if m else raw.strip()
+
+
+def cmd_usbc() -> int:
+    root = _fs_root()
+    psy = root / "sys" / "class" / "power_supply"
+    bat = psy / "BAT0"
+
+    start_th = _read_int(bat / "charge_control_start_threshold")
+    end_th = _read_int(bat / "charge_control_end_threshold")
+    behav = _active_bracket(_read_text(bat / "charge_behaviour"), "auto")
+    bat_status = _read_text(bat / "status") or "Unknown"
+    cap = _read_int(bat / "capacity")
+    th_str = f"{start_th}%–{end_th}%" if start_th is not None and end_th is not None else "default"
+    cap_str = f", {cap}%" if cap is not None else ""
+
+    active_ports: list[tuple[int, str, float, float]] = []
+    if psy.is_dir():
+        for idx, pdir in enumerate(sorted(psy.glob("ucsi-source-psy-*")), start=1):
+            if (_read_int(pdir / "online") or 0) == 1:
+                v = (_read_int(pdir / "voltage_now") or 0) / 1_000_000.0
+                a = (_read_int(pdir / "current_max") or 0) / 1_000_000.0
+                proto = _active_bracket(_read_text(pdir / "usb_type"), "USB-C")
+                active_ports.append((idx, proto, v, a))
+
+    if active_ports:
+        idx, proto, v, a = active_ports[0]
+        watts = v * a
+        print(f"{watts:.0f} W {proto} ({v:.1f} V · {a:.1f} A)")
+        print(f"Port {idx} [{proto}] · Thresholds {th_str} · Mode: {behav} ({bat_status}{cap_str})")
+    else:
+        stop_lbl = f"Stop @ {end_th}%" if end_th is not None else f"Mode: {behav}"
+        print(f"Unplugged · {stop_lbl}")
+        print(f"USB-C PD ports idle · Thresholds {th_str} · Mode: {behav} ({bat_status}{cap_str})")
+    return 0
+
+
+def cmd_inhibitors() -> int:
+    root = _fs_root()
+    override = os.environ.get("SYS_DIAG_INHIBITORS_JSON")
+    rows: list[tuple[str, str, str, str, int, int]] = []
+    if override:
+        for item in json.loads(override):
+            rows.append(
+                (
+                    str(item["what"]),
+                    str(item["who"]),
+                    str(item["why"]),
+                    str(item["mode"]),
+                    int(item.get("uid", 1000)),
+                    int(item.get("pid", 0)),
+                )
+            )
+    else:
+        try:
+            from gi.repository import Gio, GLib
+
+            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            reply = bus.call_sync(
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager",
+                "ListInhibitors",
+                None,
+                GLib.VariantType.new("(a(ssssuu))"),
+                Gio.DBusCallFlags.NO_AUTO_START,
+                1000,
+                None,
+            )
+            for what, who, why, mode, uid, pid in reply.unpack()[0]:
+                rows.append((str(what), str(who), str(why), str(mode), int(uid), int(pid)))
+        except Exception as exc:  # noqa: BLE001
+            print(f"Unavailable\n{exc}")
+            return 0
+
+    grouped: dict[tuple[str, int, str], list[str]] = {}
+    short_names: dict[tuple[str, int, str], str] = {}
+    for what, who, why, mode, uid, pid in rows:
+        if "sleep" not in what.split(":"):
+            continue
+        comm = _read_text(root / "proc" / str(pid) / "comm") if pid > 0 else None
+        try:
+            uname = pwd.getpwuid(uid).pw_name
+        except KeyError:
+            uname = ""
+
+        clean_who = who.replace("DeviceManagement GNOME/", "").strip()
+        if not clean_who or clean_who == uname:
+            base_name = comm or clean_who or f"UID {uid}"
+        elif comm and comm.lower() not in clean_who.lower() and clean_who.lower() not in comm.lower():
+            base_name = f"{clean_who} ({comm})"
+        else:
+            base_name = clean_who
+
+        title = f"{base_name} · PID {pid}" if pid > 0 else base_name
+        key = (mode, pid, title)
+        short_names[key] = base_name
+        reasons = grouped.setdefault(key, [])
+        clean_why = why.strip().replace("\t", " ")
+        if clean_why and clean_why not in reasons:
+            reasons.append(clean_why)
+
+    mode_rank = {"block": 0, "block-weak": 1, "delay": 2}
+    ordered_keys = sorted(
+        grouped.keys(),
+        key=lambda k: (mode_rank.get(k[0], 9), k[2].lower()),
+    )
+
+    n_block = sum(1 for m, _, _ in ordered_keys if m == "block")
+    n_delay = sum(1 for m, _, _ in ordered_keys if m == "delay")
+    blockers = [short_names[k] for k in ordered_keys if k[0] == "block"]
+
+    print(f"{n_block} block · {n_delay} delay")
+    if blockers:
+        print(f"Suspend blocked by {', '.join(blockers)}")
+    else:
+        print("Auto-suspend ready · No hard sleep blockers active")
+
+    for key in ordered_keys:
+        mode, _pid, title = key
+        subtitle = " · ".join(grouped[key]) or "Sleep inhibitor"
+        if mode == "block":
+            badge, style = "BLOCK", "warning"
+        elif mode == "block-weak":
+            badge, style = "SESSION", "accent"
+        else:
+            badge, style = "DELAY", "dim"
+        print(f"@row {title}\t{subtitle}\t{badge}\t{style}")
+    return 0
+
+
+def _unescape_mount_path(raw: str) -> str:
+    return raw.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
+
+
+def cmd_anystorage() -> int:
+    root = _fs_root()
+    raw_mounts = _read_text(root / "proc" / "mounts") or ""
+    by_target: dict[str, tuple[str, str]] = {}
+    for line in raw_mounts.splitlines():
+        parts = line.split()
+        if len(parts) >= 3:
+            src, tgt, fstype = parts[0], _unescape_mount_path(parts[1]), parts[2]
+            by_target[tgt] = (src, fstype)
+
+    oss_mounted = "/media/stream/AnyStorage" in by_target
+    ext_disk = "/run/media/stream/Stream" in by_target
+    vfs_mounted = "/run/media/stream/Stream/AnyStorage" in by_target
+
+    oss_lbl = "Mounted" if oss_mounted else "Off"
+    vfs_lbl = "Mounted" if vfs_mounted else "Off"
+    print(f"ossfs2: {oss_lbl} · VFS: {vfs_lbl}")
+
+    ext_path = root / "run" / "media" / "stream" / "Stream"
+    if ext_disk and ext_path.is_dir():
+        try:
+            usage = shutil.disk_usage(ext_path)
+            free_gib = usage.free / (1024**3)
+            disk_msg = f"External Stream disk ready ({free_gib:.1f} GiB free)"
+        except OSError:
+            disk_msg = "External Stream disk mounted"
+    else:
+        disk_msg = "External Stream disk unplugged"
+
+    local_msg = "Local /media/stream/AnyStorage mounted" if oss_mounted else "Local mount idle"
+    print(f"{local_msg} · {disk_msg}")
+    return 0
+
+
+def _short_systemd_ts(raw: str) -> str:
+    # e.g. "Mon 2026-11-30 17:13:57 CST" -> "17:13:57" (or date+time if not today)
+    parts = raw.strip().split()
+    if len(parts) >= 3 and ":" in parts[2]:
+        today = time.strftime("%Y-%m-%d")
+        if parts[1] == today:
+            return parts[2]
+        return f"{parts[1]} {parts[2]}"
+    return raw.strip() or "never"
+
+
+def cmd_rime_sync() -> int:
+    override = os.environ.get("SYS_DIAG_RIME_PROPS_JSON")
+    if override:
+        data = json.loads(override)
+        svc = data["service"]
+        tmr = data["timer"]
+    else:
+        def query_props(unit: str, props: str) -> dict[str, str]:
+            r = subprocess.run(
+                ["systemctl", "--user", "--no-pager", "show", unit, f"--property={props}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            out: dict[str, str] = {}
+            for ln in r.stdout.splitlines():
+                if "=" in ln:
+                    k, v = ln.split("=", 1)
+                    out[k] = v
+            return out
+
+        svc = query_props("rime-oss-sync.service", "ActiveState,ExecMainExitTimestamp,ExecMainStatus")
+        tmr = query_props("rime-oss-sync.timer", "ActiveState,NextElapseUSecRealtime")
+
+    svc_active = svc.get("ActiveState", "")
+    exit_code = svc.get("ExecMainStatus", "0")
+    last_ts = _short_systemd_ts(svc.get("ExecMainExitTimestamp", ""))
+    tmr_active = tmr.get("ActiveState", "") == "active"
+    next_ts = _short_systemd_ts(tmr.get("NextElapseUSecRealtime", ""))
+
+    if svc_active in ("activating", "active"):
+        headline = "Syncing…"
+    elif exit_code != "0" and last_ts != "never":
+        headline = f"Failed (exit {exit_code})"
+    elif last_ts != "never":
+        headline = f"OK · {last_ts}"
+    else:
+        headline = "Timer Active" if tmr_active else "Timer Off"
+
+    next_part = f"Next timer: {next_ts}" if tmr_active else "Periodic timer disabled"
+    last_part = f"Last sync: {last_ts} (exit {exit_code})" if last_ts != "never" else "No sync recorded since login"
+    print(headline)
+    print(f"{last_part} · {next_part}")
+    return 0
+
+
+def cmd_throttle() -> int:
+    root = _fs_root()
+    rt = _runtime_dir()
+    snap_path = rt / "mysettings-diag-throttle.json"
+
+    th_dir = root / "sys" / "devices" / "system" / "cpu" / "cpu0" / "thermal_throttle"
+    pkg_cnt = _read_int(th_dir / "package_throttle_count")
+    if pkg_cnt is None:
+        pkg_cnt = _read_int(th_dir / "core_throttle_count") or 0
+    tot_ms = _read_int(th_dir / "package_throttle_total_time_ms") or 0
+    max_ms = _read_int(th_dir / "package_throttle_max_time_ms") or 0
+
+    lap = _read_int(root / "sys" / "devices" / "platform" / "thinkpad_acpi" / "dytc_lapmode") or 0
+    epp = _read_text(root / "sys" / "devices" / "system" / "cpu" / "cpu0" / "cpufreq" / "energy_performance_preference") or "unknown"
+    no_turbo = _read_int(root / "sys" / "devices" / "system" / "cpu" / "intel_pstate" / "no_turbo") or 0
+
+    delta = 0
+    if snap_path.is_file():
+        try:
+            prev = json.loads(snap_path.read_text(encoding="utf-8"))
+            if 0.1 <= (time.monotonic() - float(prev["mono"])) <= 15.0:
+                delta = max(0, pkg_cnt - int(prev["cnt"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            delta = 0
+    _write_json_0600(snap_path, {"mono": time.monotonic(), "cnt": pkg_cnt})
+
+    lap_lbl = "Lap Cap" if lap == 1 else "Desk"
+    if delta > 0:
+        headline = f"Throttling (+{delta})"
+    else:
+        headline = f"{lap_lbl} · {pkg_cnt:,} events"
+
+    turbo_lbl = "Off (Base Cap)" if no_turbo == 1 else "On"
+    lap_detail = "Lap mode (EC PL1 capped)" if lap == 1 else "Desk (Full TDP)"
+    print(headline)
+    print(f"Total throttled: {tot_ms / 1000.0:.1f}s (max {max_ms}ms) · EPP: {epp} · Turbo: {turbo_lbl} · {lap_detail}")
+    return 0
+
+
+_PCI_PLUMBING_DRIVERS = frozenset({
+    "-",
+    "intel-spi",
+    "intel_vsec",
+    "intel_pmc_ssram_telemetry",
+    "proc_thermal_pci",
+    "serial",
+    "mei_me",
+})
+_PCI_SLEEP_PERIPHERAL_DRIVERS = frozenset({
+    "thunderbolt",
+    "intel_vpu",
+    "xhci_hcd",
+    "sof-audio-pci-intel-lnl",
+    "intel-lpss",
+    "intel_quicki2c",
+})
+
+
+def _pci_name_map() -> dict[str, str]:
+    override = os.environ.get("SYS_DIAG_LSPCI_JSON")
+    if override:
+        return {str(k): str(v) for k, v in json.loads(override).items()}
+
+    cache_p = _runtime_dir() / "mysettings-pci-names.json"
+    if cache_p.is_file():
+        try:
+            return {str(k): str(v) for k, v in json.loads(cache_p.read_text(encoding="utf-8")).items()}
+        except (OSError, ValueError, TypeError):
+            pass
+
+    out: dict[str, str] = {}
+    try:
+        r = subprocess.run(["lspci", "-mm"], capture_output=True, text=True, timeout=2, check=False)
+        for ln in r.stdout.splitlines():
+            toks = shlex.split(ln)
+            if len(toks) >= 4:
+                slot = toks[0]
+                cls_name, dev_name = toks[1], toks[3]
+                clean = dev_name.replace("Lunar Lake-M ", "").replace("Lunar Lake ", "")
+                if clean.startswith("Device") or not clean:
+                    clean = f"{cls_name} ({slot})"
+                out[slot] = clean
+        if out:
+            _write_json_0600(cache_p, out)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def cmd_pci_pm() -> int:
+    root = _fs_root()
+    pci_dir = root / "sys" / "bus" / "pci" / "devices"
+    if not pci_dir.is_dir():
+        print("Unavailable\nNo PCI sysfs bus")
+        return 0
+
+    names = _pci_name_map()
+    entries: list[tuple[int, str, str, str, str]] = []
+    n_d3 = 0
+    awake_periphs: list[str] = []
+
+    for dev in sorted(pci_dir.iterdir()):
+        slot = dev.name[5:] if dev.name.startswith("0000:") else dev.name
+        drv_link = dev / "driver"
+        drv = os.path.basename(os.readlink(drv_link)) if drv_link.is_symlink() else "-"
+        desc = names.get(slot, slot)
+
+        if drv in _PCI_PLUMBING_DRIVERS:
+            continue
+        if drv == "pcieport" and "Thunderbolt" not in desc:
+            continue
+
+        rt_status = _read_text(dev / "power" / "runtime_status") or "unknown"
+        pstate = (_read_text(dev / "power_state") or "D0").upper()
+        is_sleep_expected = (drv in _PCI_SLEEP_PERIPHERAL_DRIVERS) or ("Thunderbolt" in desc)
+
+        if rt_status == "suspended" or pstate in ("D3COLD", "D3HOT"):
+            badge = pstate if pstate != "D0" else "SUSPENDED"
+            style = "success"
+            rank = 1
+            if is_sleep_expected:
+                n_d3 += 1
+        elif is_sleep_expected:
+            badge = "D0 AWAKE"
+            style = "warning"
+            rank = 0
+            awake_periphs.append(desc)
+        else:
+            badge = f"{pstate} LINK"
+            style = "dim"
+            rank = 2
+
+        sub = f"{slot} · driver: {drv} · runtime: {rt_status}"
+        entries.append((rank, desc, sub, badge, style))
+
+    entries.sort(key=lambda e: (e[0], e[1].lower()))
+    print(f"{n_d3} in D3 · {len(awake_periphs)} awake")
+    if awake_periphs:
+        print(f"Awake peripheral(s): {', '.join(awake_periphs[:3])}")
+    else:
+        print("All idle-capable Thunderbolt, NPU, USB & Audio controllers in D3 sleep")
+
+    for _rank, title, sub, badge, style in entries:
+        print(f"@row {title}\t{sub}\t{badge}\t{style}")
+    return 0
+
+
+_PW_SYSTEM_CLIENTS = frozenset({
+    "pipewire",
+    "WirePlumber",
+    "WirePlumber [export]",
+    "wpctl",
+    "pw-dump",
+    "GNOME Volume Control Media Keys",
+    "GNOME Shell Volume Control",
+    "gnome-shell",
+    "Mutter",
+    "xdg-desktop-portal",
+    "libcanberra",
+})
+
+
+def cmd_pipewire() -> int:
+    override = os.environ.get("SYS_DIAG_PWDUMP_JSON")
+    if override:
+        objs = json.loads(override)
+    else:
+        try:
+            r = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=3, check=True)
+            objs = json.loads(r.stdout)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Unavailable\nPipeWire query failed: {exc}")
+            return 0
+
+    rate = 48000
+    quantum = 1024
+    default_sink_name = ""
+    for o in objs:
+        if o.get("type") != "PipeWire:Interface:Metadata":
+            continue
+        mname = (o.get("props") or {}).get("metadata.name")
+        for m in o.get("metadata") or []:
+            k, v = m.get("key"), m.get("value")
+            if mname == "settings":
+                if k == "clock.rate" and v:
+                    rate = int(v)
+                elif k == "clock.quantum" and v:
+                    quantum = int(v)
+            elif mname == "default" and k == "default.audio.sink" and isinstance(v, dict):
+                default_sink_name = str(v.get("name", ""))
+
+    sinks: list[dict[str, str]] = []
+    rows_out: list[tuple[int, str, str, str, str]] = []
+    stream_pids: set[str] = set()
+    n_mic_live = 0
+
+    for o in objs:
+        t = o.get("type", "")
+        info = o.get("info") if isinstance(o.get("info"), dict) else {}
+        props = info.get("props") if isinstance(info.get("props"), dict) else {}
+        mc = str(props.get("media.class", ""))
+        state = str(info.get("state", "idle"))
+
+        if mc == "Audio/Sink":
+            nname = str(props.get("node.name", ""))
+            desc = str(props.get("node.description") or nname)
+            bt_codec = str(props.get("api.bluez5.codec") or "").upper()
+            bt_prof = str(props.get("api.bluez5.profile") or "")
+            sinks.append({"name": nname, "desc": desc, "state": state, "codec": bt_codec, "prof": bt_prof})
+        elif mc in ("Stream/Input/Audio", "Stream/Output/Audio"):
+            app = str(props.get("application.name") or props.get("node.name") or "Audio Stream")
+            pid = str(props.get("application.process.id") or "")
+            media = str(props.get("media.name") or "")
+            if pid:
+                stream_pids.add(pid)
+            title = f"{app} · PID {pid}" if pid else app
+            is_mic = mc == "Stream/Input/Audio"
+            if is_mic and state == "running":
+                n_mic_live += 1
+                badge, style, rank = "MIC LIVE", "error", 0
+            elif is_mic:
+                badge, style, rank = "MIC IDLE", "warning", 1
+            elif state == "running":
+                badge, style, rank = "PLAYING", "accent", 2
+            else:
+                badge, style, rank = "PAUSED", "dim", 3
+            kind_lbl = "Microphone capture" if is_mic else "Audio playback"
+            sub = f"{kind_lbl} ({state})" + (f" · {media}" if media else "")
+            rows_out.append((rank, title, sub, badge, style))
+
+    # Pick active or default sink
+    chosen_sink = next((s for s in sinks if s["name"] == default_sink_name), None) or (sinks[0] if sinks else None)
+    codec_headline = "ALSA"
+    sink_desc = "No audio sink"
+    if chosen_sink:
+        sink_desc = chosen_sink["desc"].replace("Lunar Lake-M HD Audio Controller ", "")
+        if chosen_sink["codec"]:
+            codec_headline = f"BT {chosen_sink['codec']}"
+        elif "hfp" in chosen_sink["prof"].lower() or "headset" in chosen_sink["prof"].lower():
+            codec_headline = "BT HFP"
+        rows_out.insert(
+            0,
+            (
+                1 if n_mic_live else 0,
+                f"Output: {sink_desc}",
+                f"State: {chosen_sink['state']} · {rate // 1000} kHz · Quantum {quantum} ({quantum * 1000.0 / max(1, rate):.1f} ms)",
+                chosen_sink["codec"] or chosen_sink["state"].upper(),
+                "success" if chosen_sink["codec"] in ("LDAC", "APTX_HD", "AAC") else "accent" if chosen_sink["state"] == "running" else "dim",
+            ),
+        )
+
+    # Also include connected desktop clients holding a PipeWire socket
+    seen_clients: set[tuple[str, str]] = set()
+    for o in objs:
+        if o.get("type") != "PipeWire:Interface:Client":
+            continue
+        info = o.get("info") if isinstance(o.get("info"), dict) else {}
+        props = info.get("props") if isinstance(info.get("props"), dict) else {}
+        cname = str(props.get("application.name") or "").strip()
+        pid = str(props.get("application.process.id") or "")
+        if not cname or cname in _PW_SYSTEM_CLIENTS or pid in stream_pids:
+            continue
+        if (cname, pid) in seen_clients:
+            continue
+        seen_clients.add((cname, pid))
+        title = f"{cname} · PID {pid}" if pid else cname
+        rows_out.append((4, title, "Connected PipeWire client (no active stream)", "STANDBY", "dim"))
+
+    rows_out.sort(key=lambda r: (r[0], r[1].lower()))
+    mic_suffix = f" · {n_mic_live} Mic!" if n_mic_live else ""
+    print(f"{codec_headline} · {rate // 1000} kHz{mic_suffix}")
+    print(f"{sink_desc} · Quantum {quantum} ({quantum * 1000.0 / max(1, rate):.1f} ms)")
+    for _rank, title, sub, badge, style in rows_out:
+        print(f"@row {title}\t{sub}\t{badge}\t{style}")
+    return 0
+
+
+def _find_stale_fuse_mounts(root: Path) -> list[str]:
+    override = os.environ.get("SYS_DIAG_STALE_FUSE_LIST")
+    if override is not None:
+        return [x for x in override.split(":") if x]
+
+    raw_mounts = _read_text(root / "proc" / "mounts") or ""
+    uid_prefix = f"/run/user/{os.getuid()}/"
+    home_prefix = str(Path.home()) + "/"
+    stale: list[str] = []
+
+    for line in raw_mounts.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        tgt = _unescape_mount_path(parts[1])
+        fstype = parts[2]
+        if not fstype.startswith("fuse"):
+            continue
+        if not (tgt.startswith(uid_prefix) or tgt.startswith(home_prefix)):
+            continue
+        try:
+            os.stat(tgt)
+        except OSError as exc:
+            if exc.errno == errno.ENOTCONN:
+                stale.append(tgt)
+    return sorted(set(stale))
+
+
+def cmd_stale_fuse() -> int:
+    stale = _find_stale_fuse_mounts(_fs_root())
+    if not stale:
+        print("0 stale")
+        print("All user session FUSE mounts are healthy")
+        return 0
+
+    sample_names = ", ".join(Path(p).name for p in stale[:3])
+    more = f" +{len(stale) - 3} more" if len(stale) > 3 else ""
+    print(f"{len(stale)} zombie mount{'s' if len(stale) != 1 else ''}")
+    print(f"Dead ENOTCONN endpoints ({sample_names}{more})")
+    return 0
+
+
+def cmd_clean_stale_fuse() -> int:
+    stale = _find_stale_fuse_mounts(_fs_root())
+    if not stale:
+        print("No stale FUSE mounts found")
+        return 0
+
+    unmount_bin = os.environ.get("SYS_DIAG_FUSERMOUNT_BIN", "fusermount3")
+    cleaned = 0
+    for tgt in stale:
+        r = subprocess.run([unmount_bin, "-u", tgt], capture_output=True, text=True, check=False)
+        if r.returncode != 0:
+            r = subprocess.run([unmount_bin, "-u", "-z", tgt], capture_output=True, text=True, check=False)
+        if r.returncode == 0:
+            cleaned += 1
+            try:
+                Path(tgt).rmdir()
+            except OSError:
+                pass
+
+    if cleaned == 0:
+        print(f"Failed to unmount {len(stale)} stale FUSE mount(s)", file=sys.stderr)
+        return 1
+    print(f"Cleaned {cleaned} zombie FUSE mount(s)")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    mode = args[0] if args else ""
+    dispatch = {
+        "fan": cmd_fan,
+        "throttle": cmd_throttle,
+        "cstate": cmd_cstate,
+        "psi": cmd_psi,
+        "zram": cmd_zram,
+        "usbc": cmd_usbc,
+        "pci-pm": cmd_pci_pm,
+        "pipewire": cmd_pipewire,
+        "inhibitors": cmd_inhibitors,
+        "anystorage": cmd_anystorage,
+        "rime-sync": cmd_rime_sync,
+        "stale-fuse": cmd_stale_fuse,
+        "clean-stale-fuse": cmd_clean_stale_fuse,
+    }
+    fn = dispatch.get(mode)
+    if fn is None:
+        print(f"Usage: system-diagnostics <{'|'.join(dispatch)}>", file=sys.stderr)
+        return 2
+    return fn()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

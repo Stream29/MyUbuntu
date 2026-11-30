@@ -13,9 +13,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MYSETTINGS_ROOT = REPO_ROOT / "MySettings"
 MYSETTINGS_BIN = MYSETTINGS_ROOT / "bin" / "mysettings"
 USB_TOGGLE_BIN = REPO_ROOT / "bin" / "usb-device-toggle"
+SYS_DIAG_BIN = REPO_ROOT / "bin" / "system-diagnostics"
+TP_HW_CTL_BIN = REPO_ROOT / "bin" / "thinkpad-hw-ctl"
+REPO_DIAG_TOML = REPO_ROOT / "home" / ".config" / "mysettings" / "conf.d" / "05-diagnostics.toml"
 REPO_HW_TOML = REPO_ROOT / "home" / ".config" / "mysettings" / "conf.d" / "10-hardware.toml"
+REPO_AUDIO_TOML = REPO_ROOT / "home" / ".config" / "mysettings" / "conf.d" / "15-audio.toml"
+REPO_STORAGE_TOML = REPO_ROOT / "home" / ".config" / "mysettings" / "conf.d" / "20-storage-sync.toml"
 REPO_DESKTOP = REPO_ROOT / "home" / ".local" / "share" / "applications" / "mysettings.desktop"
+LIVE_DIAG_TOML = Path.home() / ".config" / "mysettings" / "conf.d" / "05-diagnostics.toml"
 LIVE_HW_TOML = Path.home() / ".config" / "mysettings" / "conf.d" / "10-hardware.toml"
+LIVE_AUDIO_TOML = Path.home() / ".config" / "mysettings" / "conf.d" / "15-audio.toml"
+LIVE_STORAGE_TOML = Path.home() / ".config" / "mysettings" / "conf.d" / "20-storage-sync.toml"
 LIVE_DESKTOP = Path.home() / ".local" / "share" / "applications" / "mysettings.desktop"
 
 
@@ -23,21 +31,276 @@ class MySettingsIntegrationTests(unittest.TestCase):
     def test_submodule_and_host_files_validate_and_match_live(self) -> None:
         self.assertTrue(MYSETTINGS_BIN.is_file(), "MySettings submodule binary missing")
         self.assertTrue(USB_TOGGLE_BIN.is_file(), "usb-device-toggle missing")
+        self.assertTrue(SYS_DIAG_BIN.is_file(), "system-diagnostics missing")
+        self.assertTrue(TP_HW_CTL_BIN.is_file(), "thinkpad-hw-ctl missing")
+        self.assertTrue(REPO_DIAG_TOML.is_file(), "05-diagnostics.toml missing")
         self.assertTrue(REPO_HW_TOML.is_file(), "10-hardware.toml missing")
+        self.assertTrue(REPO_AUDIO_TOML.is_file(), "15-audio.toml missing")
+        self.assertTrue(REPO_STORAGE_TOML.is_file(), "20-storage-sync.toml missing")
         self.assertTrue(REPO_DESKTOP.is_file(), "mysettings.desktop missing")
 
         res = subprocess.run(
-            [sys.executable, str(MYSETTINGS_BIN), "-c", str(REPO_HW_TOML), "validate"],
+            [
+                sys.executable,
+                str(MYSETTINGS_BIN),
+                "-c",
+                str(REPO_ROOT / "home" / ".config" / "mysettings"),
+                "validate",
+            ],
             text=True,
             capture_output=True,
             check=False,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
 
+        if LIVE_DIAG_TOML.is_file():
+            self.assertEqual(LIVE_DIAG_TOML.read_bytes(), REPO_DIAG_TOML.read_bytes())
         if LIVE_HW_TOML.is_file():
             self.assertEqual(LIVE_HW_TOML.read_bytes(), REPO_HW_TOML.read_bytes())
+        if LIVE_AUDIO_TOML.is_file():
+            self.assertEqual(LIVE_AUDIO_TOML.read_bytes(), REPO_AUDIO_TOML.read_bytes())
+        if LIVE_STORAGE_TOML.is_file():
+            self.assertEqual(LIVE_STORAGE_TOML.read_bytes(), REPO_STORAGE_TOML.read_bytes())
         if LIVE_DESKTOP.is_file():
             self.assertEqual(LIVE_DESKTOP.read_bytes(), REPO_DESKTOP.read_bytes())
+
+    def test_system_diagnostics_all_six_modes_hermetic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "fs"
+            rt = Path(tmp) / "rt"
+            rt.mkdir(parents=True)
+
+            # 1. ThinkPad fan & thermal
+            ibm = root / "proc" / "acpi" / "ibm"
+            ibm.mkdir(parents=True)
+            (ibm / "fan").write_text("status:\tenabled\nspeed:\t3840\nlevel:\tauto\n", encoding="utf-8")
+            (ibm / "thermal").write_text("temperatures:\t52 -128 41 0 49 -128\n", encoding="utf-8")
+
+            # 2. CPU cpuidle + Xe GPU RC6
+            st2 = root / "sys" / "devices" / "system" / "cpu" / "cpu0" / "cpuidle" / "state2"
+            gt0 = root / "sys" / "class" / "drm" / "card1" / "device" / "tile0" / "gt0" / "gtidle"
+            st2.mkdir(parents=True)
+            gt0.mkdir(parents=True)
+            (st2 / "name").write_text("C2_ACPI\n", encoding="utf-8")
+            (st2 / "time").write_text("1000000\n", encoding="utf-8")
+            (gt0 / "name").write_text("gt0-rc\n", encoding="utf-8")
+            (gt0 / "idle_residency_ms").write_text("1000\n", encoding="utf-8")
+
+            # 3. Kernel PSI
+            psi = root / "proc" / "pressure"
+            psi.mkdir(parents=True)
+            (psi / "cpu").write_text("some avg10=1.25 avg60=0.50 total=100000\n", encoding="utf-8")
+            (psi / "memory").write_text("some avg10=0.10 avg60=0.05 total=20000\n", encoding="utf-8")
+            (psi / "io").write_text("some avg10=0.00 avg60=0.00 total=0\n", encoding="utf-8")
+
+            # 4. zram mm_stat
+            zram = root / "sys" / "block" / "zram0"
+            zram.mkdir(parents=True)
+            (zram / "mm_stat").write_text("9000000000 2800000000 3000000000 16000000000 3000000000 1234 0 0\n", encoding="utf-8")
+
+            # 5. USB-C PD + BAT0 thresholds
+            bat = root / "sys" / "class" / "power_supply" / "BAT0"
+            pd2 = root / "sys" / "class" / "power_supply" / "ucsi-source-psy-USBC000:002"
+            bat.mkdir(parents=True)
+            pd2.mkdir(parents=True)
+            (bat / "status").write_text("Charging\n", encoding="utf-8")
+            (bat / "capacity").write_text("88\n", encoding="utf-8")
+            (bat / "charge_control_start_threshold").write_text("93\n", encoding="utf-8")
+            (bat / "charge_control_end_threshold").write_text("98\n", encoding="utf-8")
+            (bat / "charge_behaviour").write_text("[auto] inhibit-charge force-discharge\n", encoding="utf-8")
+            (pd2 / "online").write_text("1\n", encoding="utf-8")
+            (pd2 / "voltage_now").write_text("20000000\n", encoding="utf-8")
+            (pd2 / "current_max").write_text("6000000\n", encoding="utf-8")
+            (pd2 / "usb_type").write_text("C [PD] PD_PPS\n", encoding="utf-8")
+
+            env = os.environ.copy()
+            env["SYS_DIAG_ROOT"] = str(root)
+            env["SYS_DIAG_RUNTIME_DIR"] = str(rt)
+            env["SYS_DIAG_INHIBITORS_JSON"] = (
+                '[{"what":"sleep","who":"Caffeine","why":"prevent suspend","mode":"block"},'
+                '{"what":"sleep","who":"NetworkManager","why":"pause wifi","mode":"delay"}]'
+            )
+
+            def run_diag(mode: str) -> list[str]:
+                r = subprocess.run(
+                    [sys.executable, str(SYS_DIAG_BIN), mode],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                )
+                return r.stdout.strip().splitlines()
+
+            fan_l = run_diag("fan")
+            self.assertEqual(fan_l[0], "3840 RPM")
+            self.assertIn("52°C / 41°C / 49°C", fan_l[1])
+
+            cs_l = run_diag("cstate")
+            self.assertIn("Deep C-State", cs_l[0])
+            self.assertIn("RC6", cs_l[1])
+
+            psi_l = run_diag("psi")
+            self.assertIn("1.2% Peak Stall", psi_l[0])
+
+            zram_l = run_diag("zram")
+            self.assertEqual(zram_l[0], "3.00× · Saved 6.0 GB")
+            self.assertIn("1,234 zero-filled pages", zram_l[1])
+
+            usbc_l = run_diag("usbc")
+            self.assertEqual(usbc_l[0], "120 W PD (20.0 V · 6.0 A)")
+            self.assertIn("93%–98%", usbc_l[1])
+
+            inh_l = run_diag("inhibitors")
+            self.assertEqual(inh_l[0], "1 block · 1 delay")
+            self.assertIn("Caffeine", inh_l[1])
+            self.assertTrue(any(ln.startswith("@row Caffeine") and "\tBLOCK\twarning" in ln for ln in inh_l))
+
+            # 6. AnyStorage + Rime sync overview
+            (root / "proc" / "mounts").write_text(
+                "ossfs2 /media/stream/AnyStorage fuse.ossfs2 rw 0 0\n",
+                encoding="utf-8",
+            )
+            env["SYS_DIAG_RIME_PROPS_JSON"] = (
+                '{"service":{"ActiveState":"inactive","ExecMainExitTimestamp":"Mon 2026-11-30 17:13:57 CST","ExecMainStatus":"0"},'
+                '"timer":{"ActiveState":"active","NextElapseUSecRealtime":"Mon 2026-11-30 17:23:56 CST"}}'
+            )
+            any_l = run_diag("anystorage")
+            self.assertEqual(any_l[0], "ossfs2: Mounted · VFS: Off")
+            rime_l = run_diag("rime-sync")
+            self.assertIn("OK ·", rime_l[0])
+
+            # 7. CPU throttle + lap sensor
+            th_dir = root / "sys" / "devices" / "system" / "cpu" / "cpu0" / "thermal_throttle"
+            tp_dir = root / "sys" / "devices" / "platform" / "thinkpad_acpi"
+            cpufreq_dir = root / "sys" / "devices" / "system" / "cpu" / "cpu0" / "cpufreq"
+            for d in (th_dir, tp_dir, cpufreq_dir):
+                d.mkdir(parents=True, exist_ok=True)
+            (th_dir / "package_throttle_count").write_text("42\n", encoding="utf-8")
+            (th_dir / "package_throttle_total_time_ms").write_text("1500\n", encoding="utf-8")
+            (th_dir / "package_throttle_max_time_ms").write_text("120\n", encoding="utf-8")
+            (tp_dir / "dytc_lapmode").write_text("1\n", encoding="utf-8")
+            (cpufreq_dir / "energy_performance_preference").write_text("power\n", encoding="utf-8")
+            thr_l = run_diag("throttle")
+            self.assertEqual(thr_l[0], "Lap Cap · 42 events")
+            self.assertIn("1.5s", thr_l[1])
+
+            # 8. PCI runtime PM list
+            pci_npu = root / "sys" / "bus" / "pci" / "devices" / "0000:00:0b.0"
+            (pci_npu / "power").mkdir(parents=True)
+            (pci_npu / "power" / "runtime_status").write_text("suspended\n", encoding="utf-8")
+            (pci_npu / "power_state").write_text("D3hot\n", encoding="utf-8")
+            (pci_npu / "driver").symlink_to("/sys/bus/pci/drivers/intel_vpu")
+            env["SYS_DIAG_LSPCI_JSON"] = '{"00:0b.0":"NPU"}'
+            pci_l = run_diag("pci-pm")
+            self.assertEqual(pci_l[0], "1 in D3 · 0 awake")
+            self.assertTrue(any("@row NPU\t" in ln and "\tD3HOT\tsuccess" in ln for ln in pci_l))
+
+            # 9. PipeWire codec + stream list
+            env["SYS_DIAG_PWDUMP_JSON"] = (
+                '[{"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"settings"},'
+                '"metadata":[{"key":"clock.rate","value":48000},{"key":"clock.quantum","value":512}]},'
+                '{"type":"PipeWire:Interface:Node","info":{"state":"running","props":'
+                '{"media.class":"Audio/Sink","node.name":"bluez_output.xm4","node.description":"WH-1000XM4","api.bluez5.codec":"ldac"}}},'
+                '{"type":"PipeWire:Interface:Node","info":{"state":"running","props":'
+                '{"media.class":"Stream/Input/Audio","application.name":"Feishu","application.process.id":"999","media.name":"Capture"}}}]'
+            )
+            pw_l = run_diag("pipewire")
+            self.assertEqual(pw_l[0], "BT LDAC · 48 kHz · 1 Mic!")
+            self.assertTrue(any("MIC LIVE\terror" in ln for ln in pw_l))
+
+            # 10. Stale FUSE detector & cleaner
+            fake_stale = Path(tmp) / "cliprdr-dead"
+            fake_stale.mkdir()
+            fake_fuser = Path(tmp) / "fake-fusermount3"
+            fake_fuser.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            fake_fuser.chmod(0o755)
+            env["SYS_DIAG_STALE_FUSE_LIST"] = str(fake_stale)
+            env["SYS_DIAG_FUSERMOUNT_BIN"] = str(fake_fuser)
+            sf_l = run_diag("stale-fuse")
+            self.assertEqual(sf_l[0], "1 zombie mount")
+            cl_l = run_diag("clean-stale-fuse")
+            self.assertEqual(cl_l[0], "Cleaned 1 zombie FUSE mount(s)")
+            self.assertFalse(fake_stale.exists())
+
+    def test_thinkpad_hw_ctl_charge_modes_and_leds_hermetic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fs = Path(tmp) / "fs"
+            bat = fs / "sys" / "class" / "power_supply" / "BAT0"
+            led_dot = fs / "sys" / "class" / "leds" / "tpacpi::lid_logo_dot"
+            led_pwr = fs / "sys" / "class" / "leds" / "tpacpi::power"
+            pstate = fs / "sys" / "devices" / "system" / "cpu" / "intel_pstate"
+            for d in (bat, led_dot, led_pwr, pstate):
+                d.mkdir(parents=True)
+
+            (bat / "charge_control_start_threshold").write_text("93\n", encoding="utf-8")
+            (bat / "charge_control_end_threshold").write_text("98\n", encoding="utf-8")
+            (bat / "charge_behaviour").write_text("[auto] inhibit-charge force-discharge\n", encoding="utf-8")
+            (led_dot / "brightness").write_text("0\n", encoding="utf-8")
+            (led_pwr / "brightness").write_text("0\n", encoding="utf-8")
+            (pstate / "no_turbo").write_text("0\n", encoding="utf-8")
+
+            pkexec_calls = Path(tmp) / "pkexec.calls"
+            fake_pkexec = Path(tmp) / "fake-pkexec"
+            fake_pkexec.write_text(
+                f"""#!/usr/bin/env bash
+set -eu
+echo "called" >> {str(pkexec_calls)!r}
+exec "$@"
+""",
+                encoding="utf-8",
+            )
+            fake_pkexec.chmod(0o755)
+
+            env = os.environ.copy()
+            env["TP_CTL_FS_ROOT"] = str(fs)
+            env["TP_CTL_PKEXEC_BIN"] = str(fake_pkexec)
+
+            def run_tp(*args: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [sys.executable, str(TP_HW_CTL_BIN), *args],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+
+            # Default conservation (idempotent set must NOT invoke pkexec)
+            self.assertEqual(run_tp("charge-mode", "get").stdout.strip(), "conservation")
+            self.assertEqual(run_tp("charge-mode", "set", "conservation").returncode, 0)
+            self.assertFalse(pkexec_calls.exists())
+
+            # Switch to full (100%)
+            self.assertEqual(run_tp("charge-mode", "set", "full").returncode, 0)
+            self.assertEqual((bat / "charge_control_end_threshold").read_text(encoding="utf-8").strip(), "100")
+            self.assertEqual((bat / "charge_control_start_threshold").read_text(encoding="utf-8").strip(), "95")
+            self.assertEqual(run_tp("charge-mode", "get").stdout.strip(), "full")
+
+            # Switch to inhibit
+            self.assertEqual(run_tp("charge-mode", "set", "inhibit").returncode, 0)
+            self.assertEqual((bat / "charge_behaviour").read_text(encoding="utf-8").strip(), "inhibit-charge")
+            self.assertEqual(run_tp("charge-mode", "get").stdout.strip(), "inhibit")
+
+            # Switch back to conservation
+            self.assertEqual(run_tp("charge-mode", "set", "conservation").returncode, 0)
+            self.assertEqual((bat / "charge_control_start_threshold").read_text(encoding="utf-8").strip(), "93")
+            self.assertEqual((bat / "charge_control_end_threshold").read_text(encoding="utf-8").strip(), "98")
+
+            # LEDs default to ON before any override, then toggle OFF and ON
+            self.assertEqual(run_tp("leds", "status").returncode, 0)
+            self.assertEqual(run_tp("leds", "off").returncode, 0)
+            self.assertEqual((led_dot / "brightness").read_text(encoding="utf-8").strip(), "0")
+            self.assertEqual(run_tp("leds", "status").returncode, 1)
+            self.assertEqual(run_tp("leds", "on").returncode, 0)
+            self.assertEqual((led_dot / "brightness").read_text(encoding="utf-8").strip(), "255")
+            self.assertEqual(run_tp("leds", "status").returncode, 0)
+
+            # Turbo boost status & toggle (no_turbo=0 -> on, no_turbo=1 -> off)
+            self.assertEqual(run_tp("turbo", "status").returncode, 0)
+            self.assertEqual(run_tp("turbo", "off").returncode, 0)
+            self.assertEqual((pstate / "no_turbo").read_text(encoding="utf-8").strip(), "1")
+            self.assertEqual(run_tp("turbo", "status").returncode, 1)
+            self.assertEqual(run_tp("turbo", "on").returncode, 0)
+            self.assertEqual((pstate / "no_turbo").read_text(encoding="utf-8").strip(), "0")
 
     def test_usb_device_toggle_status_flip_cancel_and_hub_guard(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

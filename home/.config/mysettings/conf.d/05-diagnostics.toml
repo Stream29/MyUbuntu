@@ -1,0 +1,125 @@
+# Non-overlapping ThinkPad, Lunar Lake SoC, Kernel PSI/zram, USB-C PD, and Inhibitor telemetry.
+
+[[pages]]
+id = "thermals-idle"
+title = "Thermals & Idle"
+icon = "weather-windy-symbolic"
+order = 5
+
+[[pages.groups]]
+id = "cooling-cstates"
+title = "Cooling, Deep Sleep & Suspend Locks"
+description = "Hardware fan speed, Lunar Lake deep C-state / Xe GPU RC6 residency, and systemd sleep inhibitors."
+order = 10
+
+[[pages.groups.items]]
+id = "thinkpad-fan"
+type = "monitor"
+title = "ThinkPad Cooling Fan"
+subtitle = "Fan tachometer and chassis thermal zones"
+icon = "weather-windy-symbolic"
+interval_ms = 1000
+graph = true
+color = "orange"
+unit = "RPM"
+min_value = 0.0
+history_seconds = 60
+order = 10
+command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "fan"]
+
+[[pages.groups.items]]
+id = "cpu-throttle-lap"
+type = "monitor"
+title = "CPU Throttle & Lap Sensor"
+subtitle = "Hardware thermal/PL1 throttle counters, EPP, and ThinkPad lap detection"
+icon = "speedometer-symbolic"
+interval_ms = 2000
+order = 15
+command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "throttle"]
+
+[[pages.groups.items]]
+id = "soc-deep-idle"
+type = "monitor"
+title = "Deep C-State & Xe GPU RC6"
+subtitle = "Hardware low-power residency across CPU cores and GPU tiles"
+icon = "power-profile-power-saver-symbolic"
+interval_ms = 1000
+graph = true
+color = "green"
+unit = "%"
+min_value = 0.0
+max_value = 100.0
+history_seconds = 60
+order = 20
+command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "cstate"]
+
+[[pages.groups.items]]
+id = "sleep-inhibitors"
+type = "monitor"
+title = "Active Sleep Inhibitors"
+subtitle = "Processes currently blocking or delaying systemd suspend"
+icon = "system-lock-screen-symbolic"
+interval_ms = 3000
+list_view = true
+expanded = true
+order = 30
+command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "inhibitors"]
+
+[[pages]]
+id = "kernel-memory"
+title = "Kernel & Memory"
+icon = "computer-chip-symbolic"
+order = 8
+
+[[pages.groups]]
+id = "psi-zram"
+title = "Stall Pressure & Swap Compression"
+description = "Real-time thread stall percentage (PSI) and physical RAM saved by zram compression."
+order = 10
+
+[[pages.groups.items]]
+id = "kernel-psi"
+type = "monitor"
+title = "Kernel Pressure Stall (PSI)"
+subtitle = "Percentage of time tasks wait on CPU, memory reclaim, or I/O"
+icon = "computer-chip-symbolic"
+interval_ms = 1000
+graph = true
+color = "purple"
+unit = "%"
+min_value = 0.0
+history_seconds = 60
+order = 10
+command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "psi"]
+
+[[pages.groups.items]]
+id = "zram-compression"
+type = "monitor"
+title = "zram Swap Compression"
+subtitle = "Effective compression ratio and net physical RAM saved"
+icon = "drive-multidisk-symbolic"
+interval_ms = 2000
+order = 20
+command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "zram"]
+
+[[pages]]
+id = "hardware"
+title = "Hardware & Power"
+icon = "computer-symbolic"
+order = 10
+
+[[pages.groups]]
+id = "power-delivery"
+title = "Power Delivery & Battery Policy"
+description = "Negotiated USB-C UCSI contract, ThinkPad battery conservation mode, and AC/Battery profile sync."
+order = 5
+
+[[pages.groups.items]]
+id = "usbc-pd-battery"
+type = "monitor"
+title = "USB-C PD & Charge Policy"
+subtitle = "Negotiated adapter contract and battery thresholds"
+icon = "thunderbolt-symbolic"
+interval_ms = 2000
+order = 10
+command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "usbc"]

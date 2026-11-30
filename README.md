@@ -6,7 +6,7 @@ Custom Ubuntu desktop configuration, Sway/GNOME integration helpers, user system
 - `system/`: Mirrors `/` (`system/etc/...` and `system/usr/...`) as reference sources for root-owned files (copy with `root:root`; do not symlink `/etc` into user-writable trees).
 - `gnome/`: Declarative GNOME [`dconf-settings.ini`](gnome/dconf-settings.ini), extension inventory [`extensions.json`](gnome/extensions.json), and system extension patches under `gnome/patches/`.
 - `MySettings/`: Declarative GTK4 + Libadwaita custom settings panel and CLI submodule ([`Stream29/MySettings`](https://github.com/Stream29/MySettings)).
-- `bin/`: Sway, GNOME/Caffeine lock sync, Kodex notification, tmux, Wine, AnyStorage, Rime OSS, and `usb-device-toggle` helper scripts.
+- `bin/`: Sway, GNOME/Caffeine lock sync, Kodex notification, tmux, Wine, AnyStorage, Rime OSS, `system-diagnostics`, `thinkpad-hw-ctl`, and `usb-device-toggle` helper scripts.
 - `shell/`: Shell integration (`path.sh`) exposing `bin/` directories and syncing `tmux` display env.
-- `tests/`: Regression tests for desktop lock, Sway config/Fcitx5, `MySettings`/`usb-device-toggle`, AnyStorage control, and GNOME configuration snapshots.
+- `tests/`: Regression tests for desktop lock, Sway config/Fcitx5, `MySettings`/`system-diagnostics`/`thinkpad-hw-ctl`/`usb-device-toggle`, AnyStorage control, and GNOME configuration snapshots.
 - `docs/`: Additional notes (including [`docs/gnome.md`](docs/gnome.md) for GNOME settings/extensions and [`docs/ime.md`](docs/ime.md) for desktop Fcitx5/Rime/vinput setup).

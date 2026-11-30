@@ -1,16 +1,80 @@
-# Declarative hardware switches for this Ubuntu host (loaded by MySettings).
+# Declarative ThinkPad hardware, battery policy, LEDs, and internal USB controls.
 
 [[pages]]
 id = "hardware"
-title = "Hardware & Peripherals"
+title = "Hardware & Power"
 icon = "computer-symbolic"
 order = 10
 
 [[pages.groups]]
+id = "power-delivery"
+title = "Power Delivery & Battery Policy"
+order = 5
+
+[[pages.groups.items]]
+id = "battery-charge-mode"
+type = "choice"
+title = "Battery Charge Mode"
+subtitle = "ThinkPad EC charge threshold and AC bypass policy (prompts via Polkit)"
+icon = "power-profile-balanced-symbolic"
+order = 20
+get = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/thinkpad-hw-ctl", "charge-mode", "get"]
+set = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/thinkpad-hw-ctl", "charge-mode", "set", "{value}"]
+options = [
+  { value = "conservation", label = "93%–98% Auto" },
+  { value = "inhibit", label = "AC Bypass (Hold)" },
+  { value = "full", label = "100% Full Charge" },
+]
+
+[[pages.groups.items]]
+id = "cpu-turbo-boost"
+type = "switch"
+title = "Intel CPU Turbo Boost"
+subtitle = "Turn off to cap cores at base frequency for cool, silent battery operation"
+icon = "speedometer-symbolic"
+order = 25
+check = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/thinkpad-hw-ctl", "turbo", "status"]
+turn_on = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/thinkpad-hw-ctl", "turbo", "on"]
+turn_off = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/thinkpad-hw-ctl", "turbo", "off"]
+
+[[pages.groups.items]]
+id = "auto-power-profile"
+type = "switch"
+title = "Auto Power Profile on AC/Battery"
+subtitle = "Automatically switch between Performance on AC and Power Saver on battery"
+icon = "power-profile-performance-symbolic"
+order = 30
+check = ["systemctl", "--user", "is-active", "--quiet", "auto-power-profile.service"]
+turn_on = ["systemctl", "--user", "enable", "--now", "auto-power-profile.service"]
+turn_off = ["systemctl", "--user", "disable", "--now", "auto-power-profile.service"]
+
+[[pages.groups]]
 id = "internal-usb"
-title = "Internal USB Devices"
-description = "Keeps factory power state on boot; turn off idle internal peripherals on demand to let the xHCI controller enter D3 sleep (prompts via Polkit)."
+title = "Chassis LEDs & Internal Peripherals"
+description = "Keeps factory power state on boot; disable LEDs for night stealth or power down unused internal USB devices (prompts via Polkit)."
 order = 10
+
+[[pages.groups.items]]
+id = "chassis-leds"
+type = "switch"
+title = "Chassis Status LEDs"
+subtitle = "Power button white LED and outer lid red ThinkPad dot"
+icon = "night-light-symbolic"
+order = 5
+check = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/thinkpad-hw-ctl", "leds", "status"]
+turn_on = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/thinkpad-hw-ctl", "leds", "on"]
+turn_off = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/thinkpad-hw-ctl", "leds", "off"]
+
+[[pages.groups.items]]
+id = "integrated-camera"
+type = "switch"
+title = "Integrated Camera"
+subtitle = "Chicony Integrated Camera (04f2:b83f) — unbinds /dev/video* when off"
+icon = "camera-web-symbolic"
+order = 8
+check = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/usb-device-toggle", "status", "04f2:b83f"]
+turn_on = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/usb-device-toggle", "on", "04f2:b83f"]
+turn_off = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/usb-device-toggle", "off", "04f2:b83f"]
 
 [[pages.groups.items]]
 id = "smartcard-reader"
@@ -22,3 +86,21 @@ order = 10
 check = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/usb-device-toggle", "status", "2ce3:9563"]
 turn_on = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/usb-device-toggle", "on", "2ce3:9563"]
 turn_off = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/usb-device-toggle", "off", "2ce3:9563"]
+
+[[pages.groups]]
+id = "pci-runtime-pm"
+title = "Controller Runtime Power States"
+description = "Verifies that Thunderbolt 4, NPU, USB xHCI, and Audio DSP controllers enter D3 sleep when idle."
+order = 20
+
+[[pages.groups.items]]
+id = "pci-power-states"
+type = "monitor"
+title = "PCIe / TB4 / NPU D3 Sleep"
+subtitle = "Hardware runtime power management across peripheral controllers"
+icon = "thunderbolt-symbolic"
+interval_ms = 3000
+list_view = true
+expanded = true
+order = 10
+command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "pci-pm"]

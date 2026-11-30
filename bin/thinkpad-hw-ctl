@@ -1,0 +1,243 @@
+#!/usr/bin/python3
+"""Polkit-backed ThinkPad battery charge mode and chassis LED control helper."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+_BRACKET_RE = re.compile(r"\[([^\]]+)\]")
+VALID_CHARGE_MODES = ("conservation", "inhibit", "full")
+
+
+def _fs_root() -> Path:
+    return Path(os.environ.get("TP_CTL_FS_ROOT", "/"))
+
+
+def _state_file() -> Path:
+    override = os.environ.get("TP_CTL_LED_STATE_FILE")
+    if override:
+        return Path(override)
+    return _fs_root() / "run" / "thinkpad-leds.state"
+
+
+def _pkexec_bin() -> str:
+    return os.environ.get("TP_CTL_PKEXEC_BIN", "pkexec")
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def _read_int(path: Path) -> int | None:
+    raw = _read_text(path)
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _active_bracket(raw: str | None, fallback: str = "auto") -> str:
+    if not raw:
+        return fallback
+    m = _BRACKET_RE.search(raw)
+    return m.group(1) if m else raw.strip()
+
+
+def _current_charge_mode(bat_dir: Path) -> str:
+    behav = _active_bracket(_read_text(bat_dir / "charge_behaviour"), "auto")
+    end_th = _read_int(bat_dir / "charge_control_end_threshold") or 98
+    if behav == "inhibit-charge":
+        return "inhibit"
+    if end_th >= 100:
+        return "full"
+    return "conservation"
+
+
+def _apply_charge_root(mode: str) -> int:
+    if mode not in VALID_CHARGE_MODES:
+        print(f"Invalid charge mode: {mode!r}", file=sys.stderr)
+        return 2
+    bat_dir = _fs_root() / "sys" / "class" / "power_supply" / "BAT0"
+    start_p = bat_dir / "charge_control_start_threshold"
+    end_p = bat_dir / "charge_control_end_threshold"
+    behav_p = bat_dir / "charge_behaviour"
+
+    try:
+        if mode == "inhibit":
+            behav_p.write_text("inhibit-charge\n", encoding="utf-8")
+            return 0
+
+        if mode == "full":
+            # Always raise end first so start < end holds at every step
+            end_p.write_text("100\n", encoding="utf-8")
+            start_p.write_text("95\n", encoding="utf-8")
+            behav_p.write_text("auto\n", encoding="utf-8")
+            return 0
+
+        # mode == "conservation" (93% start, 98% stop, auto)
+        cur_end = _read_int(end_p) or 100
+        if cur_end > 93:
+            start_p.write_text("93\n", encoding="utf-8")
+            end_p.write_text("98\n", encoding="utf-8")
+        else:
+            end_p.write_text("98\n", encoding="utf-8")
+            start_p.write_text("93\n", encoding="utf-8")
+        behav_p.write_text("auto\n", encoding="utf-8")
+        return 0
+    except OSError as exc:
+        print(f"Failed to update BAT0 charge policy: {exc}", file=sys.stderr)
+        return 1
+
+
+def _current_leds_on() -> bool:
+    st = _read_text(_state_file())
+    if st is None:
+        # ThinkPad EC resets power & lid-dot LEDs to ON across boots
+        return True
+    return st.lower() != "off"
+
+
+def _apply_leds_root(target: str) -> int:
+    if target not in ("on", "off"):
+        print(f"Invalid LED state: {target!r}", file=sys.stderr)
+        return 2
+
+    root = _fs_root()
+    leds_dir = root / "sys" / "class" / "leds"
+    val = "255\n" if target == "on" else "0\n"
+    wrote_any = False
+
+    for led_name in ("tpacpi::lid_logo_dot", "tpacpi::power"):
+        b_path = leds_dir / led_name / "brightness"
+        if b_path.is_file():
+            try:
+                b_path.write_text(val, encoding="utf-8")
+                wrote_any = True
+            except OSError as exc:
+                print(f"Failed writing {b_path}: {exc}", file=sys.stderr)
+                return 1
+
+    ibm_led = root / "proc" / "acpi" / "ibm" / "led"
+    if ibm_led.is_file():
+        for idx in (0, 10):
+            try:
+                ibm_led.write_text(f"{idx} {target}\n", encoding="utf-8")
+                wrote_any = True
+            except OSError:
+                pass
+
+    if not wrote_any:
+        print("No ThinkPad chassis LEDs found", file=sys.stderr)
+        return 1
+
+    st_path = _state_file()
+    st_path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    st_path.write_text(f"{target}\n", encoding="utf-8")
+    os.chmod(st_path, 0o644)
+    return 0
+
+
+def _no_turbo_path() -> Path:
+    return _fs_root() / "sys" / "devices" / "system" / "cpu" / "intel_pstate" / "no_turbo"
+
+
+def _current_turbo_on() -> bool:
+    return _read_int(_no_turbo_path()) != 1
+
+
+def _apply_turbo_root(target: str) -> int:
+    if target not in ("on", "off"):
+        print(f"Invalid turbo target: {target!r}", file=sys.stderr)
+        return 2
+    p = _no_turbo_path()
+    try:
+        p.write_text("0\n" if target == "on" else "1\n", encoding="utf-8")
+        return 0
+    except OSError as exc:
+        print(f"Failed writing {p}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _elevate(*internal_args: str) -> int:
+    if os.geteuid() == 0 and "TP_CTL_PKEXEC_BIN" not in os.environ:
+        return main(list(internal_args))
+    script = str(Path(__file__).resolve())
+    proc = subprocess.run([_pkexec_bin(), sys.executable, script, *internal_args], check=False)
+    return int(proc.returncode)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) == 2 and args[0] == "--apply-charge-root":
+        return _apply_charge_root(args[1])
+    if len(args) == 2 and args[0] == "--apply-leds-root":
+        return _apply_leds_root(args[1])
+    if len(args) == 2 and args[0] == "--apply-turbo-root":
+        return _apply_turbo_root(args[1])
+
+    if len(args) >= 2 and args[0] == "charge-mode":
+        sub = args[1]
+        bat_dir = _fs_root() / "sys" / "class" / "power_supply" / "BAT0"
+        if sub == "get":
+            print(_current_charge_mode(bat_dir))
+            return 0
+        if sub == "set" and len(args) == 3:
+            desired = args[2]
+            if desired not in VALID_CHARGE_MODES:
+                print(f"Expected one of {VALID_CHARGE_MODES}, got {desired!r}", file=sys.stderr)
+                return 2
+            cur = _current_charge_mode(bat_dir)
+            if cur == desired:
+                if desired != "conservation":
+                    return 0
+                s = _read_int(bat_dir / "charge_control_start_threshold")
+                e = _read_int(bat_dir / "charge_control_end_threshold")
+                if s == 93 and e == 98:
+                    return 0
+            return _elevate("--apply-charge-root", desired)
+
+    if len(args) == 2 and args[0] == "leds":
+        sub = args[1]
+        if sub == "status":
+            is_on = _current_leds_on()
+            print("on" if is_on else "off")
+            return 0 if is_on else 1
+        if sub in ("on", "off"):
+            cur = "on" if _current_leds_on() else "off"
+            if cur == sub:
+                return 0
+            return _elevate("--apply-leds-root", sub)
+
+    if len(args) == 2 and args[0] == "turbo":
+        sub = args[1]
+        if sub == "status":
+            is_on = _current_turbo_on()
+            print("on" if is_on else "off")
+            return 0 if is_on else 1
+        if sub in ("on", "off"):
+            cur = "on" if _current_turbo_on() else "off"
+            if cur == sub:
+                return 0
+            return _elevate("--apply-turbo-root", sub)
+
+    print(
+        "Usage:\n"
+        "  thinkpad-hw-ctl charge-mode <get|set> [conservation|inhibit|full]\n"
+        "  thinkpad-hw-ctl leds <status|on|off>\n"
+        "  thinkpad-hw-ctl turbo <status|on|off>",
+        file=sys.stderr,
+    )
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

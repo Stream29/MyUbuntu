@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+force_now=0
+if [[ "${1:-}" == "--force-now" ]]; then
+    force_now=1
+fi
+
 config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
 data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
 state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
@@ -39,20 +44,22 @@ for peer_dir in "$remote_dir"/*; do
     cp -a "$peer_dir/." "$sync_dir/${peer_dir##*/}/"
 done
 
-if ! idle_reply="$(
-    gdbus call \
-        --session \
-        --timeout 2 \
-        --dest org.gnome.Mutter.IdleMonitor \
-        --object-path /org/gnome/Mutter/IdleMonitor/Core \
-        --method org.gnome.Mutter.IdleMonitor.GetIdletime \
-        2>/dev/null
-)"; then
-    exit 0
+if (( ! force_now )); then
+    if ! idle_reply="$(
+        gdbus call \
+            --session \
+            --timeout 2 \
+            --dest org.gnome.Mutter.IdleMonitor \
+            --object-path /org/gnome/Mutter/IdleMonitor/Core \
+            --method org.gnome.Mutter.IdleMonitor.GetIdletime \
+            2>/dev/null
+    )"; then
+        exit 0
+    fi
+    idle_ms="$(sed -nE 's/.*uint64 ([0-9]+).*/\1/p' <<<"$idle_reply")"
+    [[ "$idle_ms" =~ ^[0-9]+$ ]] || exit 0
+    ((idle_ms >= idle_threshold_ms)) || exit 0
 fi
-idle_ms="$(sed -nE 's/.*uint64 ([0-9]+).*/\1/p' <<<"$idle_reply")"
-[[ "$idle_ms" =~ ^[0-9]+$ ]] || exit 0
-((idle_ms >= idle_threshold_ms)) || exit 0
 
 gdbus call \
     --session \
@@ -68,3 +75,7 @@ ossutil sync "$sync_dir/$installation_id/" \
     --output-dir "$state_dir/ossutil-output" \
     --checkpoint-dir "$state_dir/checkpoint" \
     --update --force
+
+if (( force_now )); then
+    printf 'Synced Rime user dictionary with OSS\n'
+fi

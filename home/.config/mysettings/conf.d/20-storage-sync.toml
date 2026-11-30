@@ -1,0 +1,97 @@
+# AnyStorage cloud mounts and Rime dictionary OSS synchronization for MySettings.
+
+[[pages]]
+id = "storage-sync"
+title = "Storage & Sync"
+icon = "folder-remote-symbolic"
+order = 15
+
+[[pages.groups]]
+id = "anystorage"
+title = "AnyStorage Cloud Mounts"
+description = "On-demand Alibaba OSS FUSE mounts without background prewarm."
+order = 10
+
+[[pages.groups.items]]
+id = "anystorage-overview"
+type = "monitor"
+title = "AnyStorage Mount Overview"
+subtitle = "Live mount status and external cache disk readiness"
+icon = "folder-remote-symbolic"
+interval_ms = 3000
+order = 5
+command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "anystorage"]
+
+[[pages.groups.items]]
+id = "anystorage-ossfs2"
+type = "switch"
+title = "AnyStorage Direct (ossfs2)"
+subtitle = "Mount OSS bucket directly at /media/stream/AnyStorage"
+icon = "weather-cloudy-symbolic"
+order = 10
+check = "test \"$(findmnt -rn -M /media/stream/AnyStorage -o SOURCE 2>/dev/null)\" = 'anystorage.oss-cn-shanghai.aliyuncs.com:/'"
+turn_on = ["env", "ANYSTORAGE_NO_DIALOG=1", "/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/anystorage-control", "mount", "--no-open"]
+turn_off = ["env", "ANYSTORAGE_NO_DIALOG=1", "/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/anystorage-control", "unmount"]
+
+[[pages.groups.items]]
+id = "anystorage-external-vfs"
+type = "switch"
+title = "AnyStorage Cached VFS (External Disk)"
+subtitle = "300 GiB persistent rclone cache on /run/media/stream/Stream/AnyStorage"
+icon = "drive-harddisk-usb-symbolic"
+order = 20
+check = "test \"$(findmnt -rn -M /run/media/stream/Stream/AnyStorage -o FSTYPE 2>/dev/null)\" = 'fuse.rclone'"
+turn_on = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/anystoragectl", "mount"]
+turn_off = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/anystoragectl", "unmount"]
+
+[[pages.groups]]
+id = "rime-sync"
+title = "Rime Input Dictionary"
+description = "Periodic background sync via rime-oss-sync.timer plus manual immediate flush."
+order = 20
+
+[[pages.groups.items]]
+id = "rime-sync-status"
+type = "monitor"
+title = "Rime OSS Sync Status"
+subtitle = "Last sync result and next scheduled timer trigger"
+icon = "input-keyboard-symbolic"
+interval_ms = 5000
+order = 10
+command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "rime-sync"]
+
+[[pages.groups.items]]
+id = "rime-sync-now"
+type = "action"
+title = "Sync Rime Dictionary"
+subtitle = "Flush Fcitx5 Rime userdb and push/pull with Alibaba OSS immediately"
+icon = "input-keyboard-symbolic"
+button_label = "Sync Now"
+order = 20
+command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/rime-oss-sync", "--force-now"]
+
+[[pages.groups]]
+id = "fuse-hygiene"
+title = "Session FUSE Hygiene"
+description = "Detects and unmounts disconnected zombie FUSE endpoints (Errno 107 ENOTCONN) left behind in /run/user."
+order = 30
+
+[[pages.groups.items]]
+id = "stale-fuse-status"
+type = "monitor"
+title = "Zombie FUSE Mounts"
+subtitle = "Disconnected FUSE endpoints in current user session"
+icon = "user-trash-symbolic"
+interval_ms = 5000
+order = 10
+command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "stale-fuse"]
+
+[[pages.groups.items]]
+id = "clean-stale-fuse"
+type = "action"
+title = "Clean Zombie FUSE Mounts"
+subtitle = "Safely unmount dead ENOTCONN user FUSE mounts without touching active mounts"
+icon = "user-trash-symbolic"
+button_label = "Clean Up"
+order = 20
+command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "clean-stale-fuse"]

@@ -1,0 +1,25 @@
+# PipeWire active audio/microphone stream & Bluetooth codec inspection for MySettings.
+
+[[pages]]
+id = "audio-streams"
+title = "Audio & Streams"
+icon = "audio-headphones-symbolic"
+order = 12
+
+[[pages.groups]]
+id = "pipewire-routing"
+title = "PipeWire Codec, Clock & Active Clients"
+description = "Exposes Bluetooth A2DP/HFP codec negotiation, quantum latency, and apps holding microphone or playback streams."
+order = 10
+
+[[pages.groups.items]]
+id = "pipewire-audio"
+type = "monitor"
+title = "Audio Pipeline & Streams"
+subtitle = "Output sink codec, sample rate, and active audio/mic clients"
+icon = "audio-headphones-symbolic"
+interval_ms = 2500
+list_view = true
+expanded = true
+order = 10
+command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "pipewire"]
