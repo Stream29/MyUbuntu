@@ -1,0 +1,10 @@
+{
+  "uuid": "lid-window-suspend@device-management",
+  "name": "Lid Window Suspend",
+  "description": "Park windows on an empty workspace when the laptop lid is closed without an external monitor or lock screen so Mutter emits Wayland xdg_toplevel suspended state.",
+  "shell-version": [
+    "50",
+    "51"
+  ],
+  "version": 1
+}

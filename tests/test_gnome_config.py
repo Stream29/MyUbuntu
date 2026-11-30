@@ -17,6 +17,23 @@ EXTENSIONS_JSON = GNOME_DIR / "extensions.json"
 APPINDICATORS_PATCH = GNOME_DIR / "patches" / "ubuntu-appindicators.patch"
 DING_PATCH = GNOME_DIR / "patches" / "ding.patch"
 CLIPBOARD_INDICATOR_PATCH = GNOME_DIR / "patches" / "clipboard-indicator.patch"
+REPO_LID_SUSPEND_DIR = (
+    REPO_ROOT
+    / "home"
+    / ".local"
+    / "share"
+    / "gnome-shell"
+    / "extensions"
+    / "lid-window-suspend@device-management"
+)
+LIVE_LID_SUSPEND_DIR = (
+    Path.home()
+    / ".local"
+    / "share"
+    / "gnome-shell"
+    / "extensions"
+    / "lid-window-suspend@device-management"
+)
 LIVE_CLIPBOARD_INDICATOR_DIR = (
     Path.home()
     / ".local"
@@ -212,3 +229,205 @@ loop.run();
             env["GI_TYPELIB_PATH"] = "/usr/lib/gnome-shell:/usr/lib/x86_64-linux-gnu/mutter-18"
             env["LD_LIBRARY_PATH"] = "/usr/lib/gnome-shell:/usr/lib/x86_64-linux-gnu/mutter-18"
             subprocess.run(["gjs", "-m", str(driver)], env=env, check=True, timeout=10)
+
+    def test_lid_window_suspend_extension_metadata_and_live_sync(self) -> None:
+        files = ("metadata.json", "policy.js", "extension.js")
+        for name in files:
+            self.assertTrue((REPO_LID_SUSPEND_DIR / name).is_file(), f"Missing {name}")
+
+        meta = json.loads((REPO_LID_SUSPEND_DIR / "metadata.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["uuid"], "lid-window-suspend@device-management")
+        self.assertIn("50", meta["shell-version"])
+
+        if LIVE_LID_SUSPEND_DIR.is_dir():
+            for name in files:
+                self.assertEqual(
+                    (LIVE_LID_SUSPEND_DIR / name).read_bytes(),
+                    (REPO_LID_SUSPEND_DIR / name).read_bytes(),
+                    f"Live {name} drifted from repository source",
+                )
+
+    @unittest.skipUnless(
+        shutil.which("gjs")
+        and Path("/usr/lib/x86_64-linux-gnu/mutter-18/Meta-18.typelib").exists(),
+        "gjs and Meta-18.typelib are required for lid-window-suspend policy tests",
+    )
+    def test_lid_window_suspend_policy_state_machine_under_gjs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            driver = Path(tmp) / "verify_lid_policy.js"
+            driver.write_text(
+                f"""import Meta from 'gi://Meta';
+import System from 'system';
+import {{ LidWorkspacePolicy, isSuspendableWindow }} from {json.dumps((REPO_LID_SUSPEND_DIR / "policy.js").as_uri())};
+
+function assert(cond, msg) {{
+    if (!cond) throw new Error(msg);
+}}
+
+function makeWindow({{
+    id,
+    wsIdx = 0,
+    sticky = false,
+    minimized = false,
+    type = Meta.WindowType.NORMAL,
+    skipTaskbar = false,
+    canMinimize = true,
+}}) {{
+    return {{
+        id,
+        wsIdx,
+        sticky,
+        minimized,
+        focusedWithWs: false,
+        get_id: () => id,
+        get_window_type: () => type,
+        is_skip_taskbar: () => skipTaskbar,
+        can_minimize: () => canMinimize,
+        is_on_all_workspaces: () => sticky,
+        located_on_workspace(ws) {{ return this.sticky || ws.index() === this.wsIdx; }},
+        minimize() {{ this.minimized = true; }},
+        unminimize() {{ this.minimized = false; }},
+        change_workspace_by_index(idx) {{ this.wsIdx = idx; }},
+    }};
+}}
+
+function makeEnv(workspacesCount, windows) {{
+    let activeIdx = 0;
+    const workspaces = [];
+    const makeWs = idx => ({{
+        _idx: idx,
+        activatedCount: 0,
+        focusedWinId: null,
+        index() {{ return this._idx; }},
+        activate() {{ activeIdx = this._idx; this.activatedCount++; }},
+        activate_with_focus(win) {{
+            activeIdx = this._idx;
+            this.activatedCount++;
+            this.focusedWinId = win.get_id();
+        }},
+        list_windows() {{
+            return windows.filter(w => w.sticky || w.wsIdx === this._idx);
+        }},
+    }});
+    for (let i = 0; i < workspacesCount; i++)
+        workspaces.push(makeWs(i));
+
+    const workspaceManager = {{
+        get_n_workspaces: () => workspaces.length,
+        get_active_workspace_index: () => activeIdx,
+        get_workspace_by_index: i => workspaces[i] ?? null,
+        append_new_workspace() {{
+            const ws = makeWs(workspaces.length);
+            workspaces.push(ws);
+            return ws;
+        }},
+        remove_workspace(ws) {{
+            const pos = workspaces.indexOf(ws);
+            if (pos >= 0) {{
+                workspaces.splice(pos, 1);
+                workspaces.forEach((w, idx) => {{ w._idx = idx; }});
+                if (activeIdx >= workspaces.length)
+                    activeIdx = Math.max(0, workspaces.length - 1);
+            }}
+        }},
+    }};
+
+    let focusWin = windows[0] ?? null;
+    const display = {{
+        get_current_time: () => 12345,
+        get_focus_window: () => focusWin,
+        list_all_windows: () => windows,
+        setFocus: w => {{ focusWin = w; }},
+    }};
+
+    return {{ workspaceManager, display, workspaces }};
+}}
+
+// Scenario 1: dynamic trailing empty workspace + sticky + DING DESKTOP + pre-minimized window
+const wMain = makeWindow({{ id: 1, wsIdx: 0 }});
+const wPreMin = makeWindow({{ id: 2, wsIdx: 0, minimized: true }});
+const wSticky = makeWindow({{ id: 3, wsIdx: 0, sticky: true }});
+const wDing = makeWindow({{ id: 4, wsIdx: 0, sticky: true, type: Meta.WindowType.DESKTOP }});
+const wDock = makeWindow({{ id: 5, wsIdx: 0, sticky: true, type: Meta.WindowType.DOCK }});
+const windows = [wMain, wPreMin, wSticky, wDing, wDock];
+
+assert(isSuspendableWindow(wMain), 'normal window should be suspendable');
+assert(!isSuspendableWindow(wDing), 'DING desktop window must not be suspendable');
+assert(!isSuspendableWindow(wDock), 'Dock window must not be suspendable');
+
+const env1 = makeEnv(3, windows); // ws 0 occupied, ws 2 trailing empty
+let externalActive = false;
+let shieldActive = false;
+const monitors = [
+    {{ is_builtin: () => true, is_virtual: () => false, is_active: () => true }},
+    {{ is_builtin: () => false, is_virtual: () => false, is_active: () => externalActive }},
+];
+
+const policy = new LidWorkspacePolicy({{
+    workspaceManager: env1.workspaceManager,
+    display: env1.display,
+    getMonitors: () => monitors,
+    isScreenShieldActive: () => shieldActive,
+}});
+
+policy.setLidClosed(true);
+assert(policy.isParked, 'policy should park on lid close without external monitor');
+assert(env1.workspaceManager.get_active_workspace_index() === 2, 'should switch to trailing empty workspace 2');
+assert(wSticky.minimized === true, 'sticky normal window should be minimized');
+assert(wDing.minimized === false, 'DING desktop window must stay unminimized');
+assert(wDock.minimized === false, 'Dock window must stay unminimized');
+
+// Window spawned on parking workspace while lid closed -> moved to saved workspace 0
+const wSpawned = makeWindow({{ id: 6, wsIdx: 2 }});
+windows.push(wSpawned);
+policy.onWindowCreated(wSpawned);
+assert(wSpawned.wsIdx === 0, 'window spawned on parking ws should move to saved ws 0');
+
+// Hotplug external monitor while lid remains closed -> immediate restore
+externalActive = true;
+policy.sync();
+assert(!policy.isParked, 'clamshell external monitor should unpark');
+assert(env1.workspaceManager.get_active_workspace_index() === 0, 'should restore workspace 0');
+assert(env1.workspaces[0].focusedWinId === 1, 'should restore focus to window 1');
+assert(wSticky.minimized === false, 'sticky window should unminimize');
+assert(wPreMin.minimized === true, 'user pre-minimized window must remain minimized');
+
+// Unplug external monitor while lid still closed -> re-park
+externalActive = false;
+policy.sync();
+assert(policy.isParked, 'unplugging external monitor with lid closed should re-park');
+assert(env1.workspaceManager.get_active_workspace_index() === 2, 'should re-park on workspace 2');
+
+// ScreenShield lock activates -> restores behind lock screen
+shieldActive = true;
+policy.sync();
+assert(!policy.isParked, 'screen lock should restore workspace behind shield');
+assert(env1.workspaceManager.get_active_workspace_index() === 0, 'workspace 0 restored behind shield');
+
+// Scenario 2: all fixed workspaces occupied -> appends temp workspace and removes on lid open
+const fw0 = makeWindow({{ id: 10, wsIdx: 0 }});
+const fw1 = makeWindow({{ id: 11, wsIdx: 1 }});
+const env2 = makeEnv(2, [fw0, fw1]);
+const policy2 = new LidWorkspacePolicy({{
+    workspaceManager: env2.workspaceManager,
+    display: env2.display,
+    getMonitors: () => [monitors[0]],
+    isScreenShieldActive: () => false,
+}});
+policy2.setLidClosed(true);
+assert(env2.workspaceManager.get_n_workspaces() === 3, 'should append temp workspace 2');
+assert(env2.workspaceManager.get_active_workspace_index() === 2, 'should activate temp workspace 2');
+policy2.setLidClosed(false);
+assert(env2.workspaceManager.get_active_workspace_index() === 0, 'should restore workspace 0 on lid open');
+assert(env2.workspaceManager.get_n_workspaces() === 2, 'should remove temp workspace 2 on restore');
+""",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["GI_TYPELIB_PATH"] = "/usr/lib/gnome-shell:/usr/lib/x86_64-linux-gnu/mutter-18"
+            env["LD_LIBRARY_PATH"] = "/usr/lib/gnome-shell:/usr/lib/x86_64-linux-gnu/mutter-18"
+            subprocess.run(["gjs", "-m", str(driver)], env=env, check=True, timeout=10)
+
+
+if __name__ == "__main__":
+    unittest.main()

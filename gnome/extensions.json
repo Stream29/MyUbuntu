@@ -54,6 +54,18 @@
       "notes": "Renders Fcitx5 candidate popup on GNOME Wayland; sway-fcitx disables Fcitx5 kimpanel when Sway VT is active."
     },
     {
+      "uuid": "lid-window-suspend@device-management",
+      "name": "Lid Window Suspend",
+      "scope": "user",
+      "enabled": true,
+      "session_mode": false,
+      "version": 1,
+      "shell_version": ["50", "51"],
+      "url": null,
+      "settings_schema": null,
+      "notes": "Repository-maintained under home/.local/share/gnome-shell/extensions/lid-window-suspend@device-management/; parks windows on an empty workspace (and temporarily minimizes sticky normal windows) when logind LidClosed=true without an external monitor or ScreenShield so Mutter emits Wayland XDG_TOPLEVEL_STATE_SUSPENDED while Caffeine keeps S0 awake."
+    },
+    {
       "uuid": "pin-window@eltaweel068",
       "name": "Pin Window",
       "scope": "user",
