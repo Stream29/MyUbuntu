@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MySettings
+Comment=Custom device and system settings panel
+Exec=/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/MySettings/bin/mysettings
+Icon=preferences-other
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.github.stream29.MySettings
+Categories=Settings;System;Utility;
+Keywords=Settings;MySettings;Hardware;Smartcard;USB;

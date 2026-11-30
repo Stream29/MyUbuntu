@@ -1,0 +1,24 @@
+# Declarative hardware switches for this Ubuntu host (loaded by MySettings).
+
+[[pages]]
+id = "hardware"
+title = "Hardware & Peripherals"
+icon = "computer-symbolic"
+order = 10
+
+[[pages.groups]]
+id = "internal-usb"
+title = "Internal USB Devices"
+description = "Keeps factory power state on boot; turn off idle internal peripherals on demand to let the xHCI controller enter D3 sleep (prompts via Polkit)."
+order = 10
+
+[[pages.groups.items]]
+id = "smartcard-reader"
+type = "switch"
+title = "Smart Card Reader"
+subtitle = "Generic EMV Smartcard Reader (2ce3:9563)"
+icon = "auth-smartcard-symbolic"
+order = 10
+check = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/usb-device-toggle", "status", "2ce3:9563"]
+turn_on = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/usb-device-toggle", "on", "2ce3:9563"]
+turn_off = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/usb-device-toggle", "off", "2ce3:9563"]

@@ -1,5 +1,6 @@
 # Put this repository's command directory first and deduplicate PATH entries.
 for _devicemanagement_bin in \
+    "$HOME/ACodeSpace/push/DeviceManagement/MyUbuntu/MySettings/bin" \
     "$HOME/ACodeSpace/push/DeviceManagement/MyUbuntu/bin" \
     "$HOME/ACodeSpace/push/DeviceManagement/MyAndroid/bin" \
     "$HOME/ACodeSpace/push/DeviceManagement/bin"

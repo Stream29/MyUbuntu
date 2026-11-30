@@ -4,3 +4,6 @@
 [submodule "libfprint"]
 	path = libfprint
 	url = git@github.com:Stream29/libfprint.git
+[submodule "MySettings"]
+	path = MySettings
+	url = git@github.com:Stream29/MySettings.git

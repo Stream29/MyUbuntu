@@ -1,0 +1,133 @@
+#!/usr/bin/python3
+"""Query or toggle Linux USB device authorization by vendor:product ID via pkexec."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+VID_PID_RE = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{4}$")
+USB_HUB_CLASS = "09"
+
+
+def _sysfs_root() -> Path:
+    return Path(os.environ.get("USB_TOGGLE_SYSFS_ROOT", "/sys/bus/usb/devices"))
+
+
+def _pkexec_bin() -> str:
+    return os.environ.get("USB_TOGGLE_PKEXEC_BIN", "pkexec")
+
+
+def _read_attr(dev_dir: Path, name: str) -> str | None:
+    p = dev_dir / name
+    if not p.is_file():
+        return None
+    try:
+        return p.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def find_matching_auth_files(vid: str, pid: str) -> list[Path]:
+    root = _sysfs_root()
+    if not root.is_dir():
+        return []
+
+    matches: list[Path] = []
+    seen_real: set[Path] = set()
+    for entry in sorted(root.iterdir()):
+        # Skip USB interfaces (contain ':'); only match usb_device directories.
+        if ":" in entry.name:
+            continue
+        try:
+            real_dir = entry.resolve()
+        except OSError:
+            continue
+        if real_dir in seen_real:
+            continue
+
+        dev_vid = (_read_attr(real_dir, "idVendor") or "").lower()
+        dev_pid = (_read_attr(real_dir, "idProduct") or "").lower()
+        if dev_vid != vid or dev_pid != pid:
+            continue
+
+        dev_class = (_read_attr(real_dir, "bDeviceClass") or "").lower()
+        if dev_class == USB_HUB_CLASS:
+            raise PermissionError(f"Refusing to toggle USB hub device {entry.name} ({vid}:{pid})")
+
+        auth_file = real_dir / "authorized"
+        if not auth_file.is_file():
+            continue
+        seen_real.add(real_dir)
+        matches.append(auth_file)
+
+    return matches
+
+
+def read_authorized(auth_files: list[Path]) -> bool:
+    states = []
+    for f in auth_files:
+        raw = f.read_text(encoding="utf-8").strip()
+        states.append(raw not in ("0", "false", ""))
+    return all(states)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 2 or args[0] not in ("status", "on", "off"):
+        print("Usage: usb-device-toggle <status|on|off> <vid:pid>", file=sys.stderr)
+        return 2
+
+    action, raw_id = args[0], args[1].strip().lower()
+    if not VID_PID_RE.match(raw_id):
+        print(f"error: invalid USB vid:pid {raw_id!r} (expected hex NNNN:NNNN)", file=sys.stderr)
+        return 2
+
+    vid, pid = raw_id.split(":", 1)
+    try:
+        auth_files = find_matching_auth_files(vid, pid)
+    except PermissionError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if not auth_files:
+        print(f"error: USB device {raw_id} not found", file=sys.stderr)
+        return 3
+
+    current_on = read_authorized(auth_files)
+    if action == "status":
+        print("on" if current_on else "off")
+        return 0 if current_on else 1
+
+    desired_on = action == "on"
+    if current_on == desired_on:
+        return 0
+
+    target_val = "1" if desired_on else "0"
+    cmd = [
+        _pkexec_bin(),
+        "/bin/sh",
+        "-eu",
+        "-c",
+        'val="$1"; shift; for p in "$@"; do printf "%s\\n" "$val" > "$p"; done',
+        "usb-device-toggle",
+        target_val,
+        *(str(p) for p in auth_files),
+    ]
+    res = subprocess.run(cmd, text=True, capture_output=True, check=False)
+    if res.returncode != 0:
+        err = res.stderr.strip() or f"pkexec exited with status {res.returncode}"
+        print(err, file=sys.stderr)
+        return res.returncode
+
+    if read_authorized(auth_files) != desired_on:
+        print(f"error: USB device {raw_id} state did not change to {action}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
