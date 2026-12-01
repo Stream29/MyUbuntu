@@ -7,3 +7,6 @@
 [submodule "MySettings"]
 	path = MySettings
 	url = git@github.com:Stream29/MySettings.git
+[submodule "rnote"]
+	path = rnote
+	url = git@github.com:Stream29/rnote.git
