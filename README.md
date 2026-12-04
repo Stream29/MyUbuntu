@@ -2,7 +2,7 @@
 
 Custom Ubuntu desktop configuration, Sway/GNOME integration helpers, user systemd services, and system tuning reference sources.
 
-- `home/`: Mirrors `$HOME` (`~/.config/mysettings`, `~/.local/share/gnome-shell/extensions/lid-window-suspend@device-management`, `~/.config/sway`, `~/.config/tmux`, `~/.config/systemd/user`, `~/.config/environment.d`, `~/.local/share/applications`, `~/.gnupg`).
+- `home/`: Mirrors `$HOME` (`~/.config/mysettings`, `~/.config/pipewire`, `~/.local/share/gnome-shell/extensions/lid-window-suspend@device-management`, `~/.config/sway`, `~/.config/tmux`, `~/.config/systemd/user`, `~/.config/environment.d`, `~/.local/share/applications`, `~/.gnupg`).
 - `system/`: Mirrors `/` (`system/etc/...` and `system/usr/...`) as reference sources for root-owned files (copy with `root:root`; do not symlink `/etc` into user-writable trees).
 - `gnome/`: Declarative GNOME [`dconf-settings.ini`](gnome/dconf-settings.ini), extension inventory [`extensions.json`](gnome/extensions.json), and system extension patches under `gnome/patches/`.
 - `MySettings/`: Declarative GTK4 + Libadwaita custom settings panel and CLI submodule ([`Stream29/MySettings`](https://github.com/Stream29/MySettings)).
