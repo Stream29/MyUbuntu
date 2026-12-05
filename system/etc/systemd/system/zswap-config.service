@@ -1,0 +1,18 @@
+[Unit]
+Description=Configure kernel ZSWAP with zstd compression
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=swap.target sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/sbin/modprobe zstd
+ExecStart=/bin/sh -c 'printf zstd > /sys/module/zswap/parameters/compressor'
+ExecStart=/bin/sh -c 'printf 30 > /sys/module/zswap/parameters/max_pool_percent'
+ExecStart=/bin/sh -c 'printf 90 > /sys/module/zswap/parameters/accept_threshold_percent'
+ExecStart=/bin/sh -c 'printf Y > /sys/module/zswap/parameters/shrinker_enabled'
+ExecStart=/bin/sh -c 'printf Y > /sys/module/zswap/parameters/enabled'
+
+[Install]
+WantedBy=sysinit.target

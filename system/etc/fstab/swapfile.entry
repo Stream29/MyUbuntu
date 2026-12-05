@@ -1,0 +1,2 @@
+# Secondary 32 GiB NVMe swapfile (higher priority than /swap-hibernate.img) backed by ZSWAP
+/swapfile	none	swap	sw,pri=50	0	0

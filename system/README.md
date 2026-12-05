@@ -12,14 +12,32 @@ GNOME volume. It delegates to the repository's user-level `bin/anystorage-contro
 a reference fragment. Linux does not automatically include this repository
 path; do not replace `/etc/fstab` wholesale when applying it.
 
-`systemd/zram-generator.conf` mirrors `/etc/systemd/zram-generator.conf` (`zstd`
-swap on `/dev/zram0` at priority `100`, capped at `min(ram, 32768)` virtual size
-and `ram / 2` resident limit).
+`etc/fstab/swapfile.entry` records the 32 GiB `/swapfile` (`pri=50`) reference
+fragment used as primary NVMe backing swap for ZSWAP while keeping
+`/swap-hibernate.img` (`pri=10`) reserved for hibernation.
 
-`sysctl.d/99-desktop-memory.conf` mirrors `/etc/sysctl.d/99-desktop-memory.conf`
-(`vm.swappiness=100`, `vm.page-cluster=0`, `vm.watermark_boost_factor=0`,
-`vm.watermark_scale_factor=125`), optimizing high-memory allocations and single-page
-ZRAM I/O on Lunar Lake LPDDR5X.
+`etc/systemd/zram-generator.conf` mirrors `/etc/systemd/zram-generator.conf` as
+a comment-only override to mask `/usr/lib/systemd/zram-generator.conf` and
+disable `/dev/zram0` in favor of kernel ZSWAP.
+
+`etc/systemd/system/zswap-config.service` mirrors
+`/etc/systemd/system/zswap-config.service` (`root:root`, mode `0644`), loading
+`zstd` early at boot (`Before=swap.target`) and enabling kernel ZSWAP
+(`compressor=zstd`, `max_pool_percent=30`, `accept_threshold_percent=90`,
+`shrinker_enabled=Y`).
+
+`etc/sysctl.d/99-desktop-memory.conf` mirrors `/etc/sysctl.d/99-desktop-memory.conf`
+(`vm.swappiness=70`, `vm.page-cluster=0`, `vm.watermark_boost_factor=0`,
+`vm.watermark_scale_factor=125`, `vm.dirty_background_bytes=64M`,
+`vm.dirty_bytes=256M`, `vm.vfs_cache_pressure=100`), tuned for ZSWAP (`zstd`) +
+NVMe swap on Lunar Lake LPDDR5X.
+
+`etc/opt/chrome/policies/recommended/99-memory-saver.json` mirrors
+`/etc/opt/chrome/policies/recommended/99-memory-saver.json` (`root:root`, mode
+`0644`), setting Chrome recommended defaults for aggressive Memory Saver,
+disabled page preloading, and disabled background mode across all profiles.
+On the live host, `tmp.mount` is also masked (`systemctl mask tmp.mount`) so
+`/tmp` stays on ext4 disk rather than `tmpfs`.
 
 `systemd/journald.conf.d/max-size.conf` mirrors
 `/etc/systemd/journald.conf.d/max-size.conf` (`SystemMaxUse=1G`), restricting total
