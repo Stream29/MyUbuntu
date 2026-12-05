@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+iface="${1:-}"
+action="${2:-}"
+
+if [[ "$action" == "up" && -n "$iface" && -d "/sys/class/net/$iface/wireless" ]]; then
+    exec /usr/local/libexec/wifi-powersave-sync --once "$iface"
+fi

@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+export LC_ALL=C
+
+readonly IW_BIN="${IW_BIN:-/usr/sbin/iw}"
+readonly POWERPROFILESCTL_BIN="${POWERPROFILESCTL_BIN:-/usr/bin/powerprofilesctl}"
+readonly GDBUS_BIN="${GDBUS_BIN:-/usr/bin/gdbus}"
+readonly PPD_BUS_NAME="org.freedesktop.UPower.PowerProfiles"
+readonly PPD_OBJECT_PATH="/org/freedesktop/UPower/PowerProfiles"
+
+profile_to_powersave() {
+    case "$1" in
+        performance)
+            printf '%s\n' off
+            ;;
+        balanced|power-saver)
+            printf '%s\n' on
+            ;;
+        *)
+            printf 'Unexpected power profile: %s\n' "$1" >&2
+            return 1
+            ;;
+    esac
+}
+
+list_wireless_ifaces() {
+    local dir iface
+    shopt -s nullglob
+    for dir in /sys/class/net/*/wireless; do
+        iface="${dir#/sys/class/net/}"
+        iface="${iface%/wireless}"
+        printf '%s\n' "$iface"
+    done
+    shopt -u nullglob
+}
+
+apply_iface() {
+    local iface="$1"
+    local target="$2"
+    local current
+
+    if [[ ! -d "/sys/class/net/$iface/wireless" ]]; then
+        return 0
+    fi
+
+    current="$("$IW_BIN" dev "$iface" get power_save 2>/dev/null | awk '{print $NF}')" || return 0
+    if [[ "$current" == "$target" ]]; then
+        return 0
+    fi
+
+    if "$IW_BIN" dev "$iface" set power_save "$target" 2>/dev/null; then
+        printf 'Interface %s: power_save %s -> %s\n' "$iface" "${current:-unknown}" "$target"
+    fi
+}
+
+sync_once() {
+    local target_iface="${1:-}"
+    local profile target iface
+
+    profile="$("$POWERPROFILESCTL_BIN" get)"
+    target="$(profile_to_powersave "$profile")"
+
+    if [[ -n "$target_iface" ]]; then
+        apply_iface "$target_iface" "$target"
+        return 0
+    fi
+
+    while IFS= read -r iface; do
+        [[ -n "$iface" ]] && apply_iface "$iface" "$target"
+    done < <(list_wireless_ifaces)
+}
+
+run_daemon() {
+    local line
+    sync_once
+
+    "$GDBUS_BIN" monitor \
+        --system \
+        --dest "$PPD_BUS_NAME" \
+        --object-path "$PPD_OBJECT_PATH" |
+    while IFS= read -r line; do
+        if [[ "$line" == *"ActiveProfile"* ]]; then
+            sync_once || true
+        fi
+    done
+}
+
+case "${1:---once}" in
+    --once)
+        sync_once "${2:-}"
+        ;;
+    --daemon)
+        run_daemon
+        ;;
+    *)
+        printf 'Usage: %s [--once [iface] | --daemon]\n' "$0" >&2
+        exit 2
+        ;;
+esac

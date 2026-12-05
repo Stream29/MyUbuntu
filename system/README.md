@@ -60,3 +60,12 @@ mode `0644`), pointing `fprintd.service` at the root-owned
 `/usr/local/lib/libfprint-goodixmoc/libfprint-2.so.2.0.0` (`libfprint-2.so.2`
 symlink, built from `MyUbuntu/libfprint` with `-Ddrivers=goodixmoc`) without
 overwriting apt-managed `/usr/lib/x86_64-linux-gnu/libfprint-2.so.2`.
+
+`etc/NetworkManager/conf.d/zz-device-management-wifi-powersave.conf`,
+`etc/NetworkManager/dispatcher.d/60-wifi-powersave-sync`,
+`usr/local/libexec/wifi-powersave-sync`, and
+`etc/systemd/system/wifi-powersave-sync.service` override Ubuntu's static
+`default-wifi-powersave-on.conf` (`wifi.powersave = 1` / ignore) and sync
+wireless `power_save` with `power-profiles-daemon` (`performance` -> `off`,
+`balanced` / `power-saver` -> `on`) on profile changes and interface `up`
+events.
