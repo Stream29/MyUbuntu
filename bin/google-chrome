@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Bypass Chromium's default-user-data-dir check for --remote-debugging-port
+# without moving ~/.config/google-chrome. Pairing a non-default
+# CHROME_CONFIG_HOME anchor with an explicit --user-data-dir pointing to the
+# real profile directory causes IsUsingDefaultDataDirectory() to return false.
+
+REAL_CHROME="${REAL_CHROME_BIN:-/opt/google/chrome/google-chrome}"
+DEFAULT_USER_DATA_DIR="${CHROME_USER_DATA_DIR:-$HOME/.config/google-chrome}"
+NONDEFAULT_ANCHOR="${CHROME_NONDEFAULT_ANCHOR:-$HOME/.cache/chrome-nondefault-anchor}"
+DEBUG_PORT="${CHROME_REMOTE_DEBUGGING_PORT:-9222}"
+
+has_user_data_dir=0
+has_remote_debugging=0
+passthrough_only=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --)
+      break
+      ;;
+    --user-data-dir|--user-data-dir=*)
+      has_user_data_dir=1
+      ;;
+    --remote-debugging-port|--remote-debugging-port=*|--remote-debugging-pipe)
+      has_remote_debugging=1
+      ;;
+    --headless|--headless=*|--version|--help|-h)
+      passthrough_only=1
+      ;;
+  esac
+done
+
+extra_args=()
+if ((passthrough_only == 0 && has_user_data_dir == 0)); then
+  export CHROME_CONFIG_HOME="$NONDEFAULT_ANCHOR"
+  mkdir -p "$CHROME_CONFIG_HOME"
+  extra_args+=("--user-data-dir=$DEFAULT_USER_DATA_DIR")
+  if ((has_remote_debugging == 0)) && [[ -n "$DEBUG_PORT" ]]; then
+    extra_args+=("--remote-debugging-port=$DEBUG_PORT")
+  fi
+fi
+
+if [[ "${CHROME_WRAPPER_DRY_RUN:-0}" == "1" ]]; then
+  printf 'CHROME_CONFIG_HOME=%s\n' "${CHROME_CONFIG_HOME-}"
+  printf 'EXEC=%s\n' "$REAL_CHROME"
+  printf 'ARG=%s\n' "${extra_args[@]}" "$@"
+  exit 0
+fi
+
+exec "$REAL_CHROME" "${extra_args[@]}" "$@"
