@@ -10,4 +10,5 @@ Restart=on-failure
 RestartSec=5s
 
 [Install]
-WantedBy=multi-user.target
+# Ubuntu starts power-profiles-daemon after multi-user.target.
+WantedBy=graphical.target
