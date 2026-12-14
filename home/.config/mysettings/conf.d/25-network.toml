@@ -1,0 +1,71 @@
+# Zero-overlap read-only Network stack overview (physical egress traffic + compact cross-layer summaries).
+# Detailed proxy node lists stay in Mihomo Party; per-device Tailscale state lives on the Devices page.
+
+[[pages]]
+id = "network"
+title = "Network"
+icon = "network-wired-symbolic"
+order = 22
+
+[[pages.groups]]
+id = "usage"
+title = "Physical Egress"
+description = "Live throughput on the active physical interface (excluding TUN and bridge double-counting)."
+order = 10
+
+[[pages.groups.items]]
+id = "net-traffic"
+type = "monitor"
+title = "Traffic"
+subtitle = "Active physical interface Rx/Tx throughput"
+icon = "network-transmit-receive-symbolic"
+interval_ms = 1000
+timeout_ms = 850
+graph = true
+history_seconds = 60
+unit = "B/s"
+series = [
+  { id = "rx", label = "Received", color = "blue" },
+  { id = "tx", label = "Sent", color = "orange" },
+]
+order = 10
+command = ["/bin/sh", "-c", "exec \"$HOME/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/myubuntu-dashboard\" traffic"]
+
+[[pages.groups]]
+id = "stack"
+title = "Network Stack"
+description = "Compact cross-layer health across physical uplink, split DNS, Mihomo TUN, and Tailscale."
+order = 20
+
+[[pages.groups.items]]
+id = "net-links"
+type = "monitor"
+title = "Uplink & Split DNS"
+subtitle = "Primary physical link, gateway, and per-link DNS routing"
+icon = "network-wireless-symbolic"
+interval_ms = 5000
+timeout_ms = 2000
+order = 10
+command = ["/bin/sh", "-c", "exec \"$HOME/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/myubuntu-dashboard\" links"]
+
+[[pages.groups.items]]
+id = "net-mihomo"
+type = "monitor"
+title = "Mihomo TUN"
+subtitle = "Read-only core mode, TUN state, and connection totals"
+icon = "network-vpn-symbolic"
+interval_ms = 5000
+timeout_ms = 2500
+order = 20
+command = ["/bin/sh", "-c", "exec \"$HOME/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/myubuntu-dashboard\" mihomo"]
+
+[[pages.groups.items]]
+id = "net-tailnet"
+type = "monitor"
+title = "Tailscale Mesh"
+subtitle = "Local tailnet summary (per-device status is on the Devices page)"
+icon = "network-workgroup-symbolic"
+interval_ms = 3000
+timeout_ms = 950
+order = 30
+command = ["/bin/sh", "-c", "exec \"$HOME/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/myubuntu-dashboard\" tailnet"]

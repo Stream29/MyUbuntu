@@ -14,16 +14,21 @@ MYSETTINGS_ROOT = REPO_ROOT / "MySettings"
 MYSETTINGS_BIN = MYSETTINGS_ROOT / "bin" / "mysettings"
 USB_TOGGLE_BIN = REPO_ROOT / "bin" / "usb-device-toggle"
 SYS_DIAG_BIN = REPO_ROOT / "bin" / "system-diagnostics"
+DASHBOARD_BIN = REPO_ROOT / "bin" / "myubuntu-dashboard"
 TP_HW_CTL_BIN = REPO_ROOT / "bin" / "thinkpad-hw-ctl"
 REPO_DIAG_TOML = REPO_ROOT / "home" / ".config" / "mysettings" / "conf.d" / "05-diagnostics.toml"
 REPO_HW_TOML = REPO_ROOT / "home" / ".config" / "mysettings" / "conf.d" / "10-hardware.toml"
 REPO_AUDIO_TOML = REPO_ROOT / "home" / ".config" / "mysettings" / "conf.d" / "15-audio.toml"
 REPO_STORAGE_TOML = REPO_ROOT / "home" / ".config" / "mysettings" / "conf.d" / "20-storage-sync.toml"
+REPO_NET_TOML = REPO_ROOT / "home" / ".config" / "mysettings" / "conf.d" / "25-network.toml"
+REPO_DEVICES_TOML = REPO_ROOT / "home" / ".config" / "mysettings" / "conf.d" / "30-devices.toml"
 REPO_DESKTOP = REPO_ROOT / "home" / ".local" / "share" / "applications" / "mysettings.desktop"
 LIVE_DIAG_TOML = Path.home() / ".config" / "mysettings" / "conf.d" / "05-diagnostics.toml"
 LIVE_HW_TOML = Path.home() / ".config" / "mysettings" / "conf.d" / "10-hardware.toml"
 LIVE_AUDIO_TOML = Path.home() / ".config" / "mysettings" / "conf.d" / "15-audio.toml"
 LIVE_STORAGE_TOML = Path.home() / ".config" / "mysettings" / "conf.d" / "20-storage-sync.toml"
+LIVE_NET_TOML = Path.home() / ".config" / "mysettings" / "conf.d" / "25-network.toml"
+LIVE_DEVICES_TOML = Path.home() / ".config" / "mysettings" / "conf.d" / "30-devices.toml"
 LIVE_DESKTOP = Path.home() / ".local" / "share" / "applications" / "mysettings.desktop"
 
 
@@ -32,11 +37,14 @@ class MySettingsIntegrationTests(unittest.TestCase):
         self.assertTrue(MYSETTINGS_BIN.is_file(), "MySettings submodule binary missing")
         self.assertTrue(USB_TOGGLE_BIN.is_file(), "usb-device-toggle missing")
         self.assertTrue(SYS_DIAG_BIN.is_file(), "system-diagnostics missing")
+        self.assertTrue(DASHBOARD_BIN.is_file(), "myubuntu-dashboard missing")
         self.assertTrue(TP_HW_CTL_BIN.is_file(), "thinkpad-hw-ctl missing")
         self.assertTrue(REPO_DIAG_TOML.is_file(), "05-diagnostics.toml missing")
         self.assertTrue(REPO_HW_TOML.is_file(), "10-hardware.toml missing")
         self.assertTrue(REPO_AUDIO_TOML.is_file(), "15-audio.toml missing")
         self.assertTrue(REPO_STORAGE_TOML.is_file(), "20-storage-sync.toml missing")
+        self.assertTrue(REPO_NET_TOML.is_file(), "25-network.toml missing")
+        self.assertTrue(REPO_DEVICES_TOML.is_file(), "30-devices.toml missing")
         self.assertTrue(REPO_DESKTOP.is_file(), "mysettings.desktop missing")
 
         res = subprocess.run(
@@ -53,6 +61,33 @@ class MySettingsIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr)
 
+        if str(MYSETTINGS_ROOT) not in sys.path:
+            sys.path.insert(0, str(MYSETTINGS_ROOT))
+        from mysettings.schema import ActionItem, MonitorItem, load_catalog
+
+        cat = load_catalog(REPO_ROOT / "home" / ".config" / "mysettings")
+        page_ids = [p.id for p in cat.pages]
+        self.assertEqual(
+            page_ids,
+            ["thermals-idle", "kernel-memory", "hardware", "audio-streams", "storage-sync", "devices", "network"],
+        )
+
+        net_page = next(p for p in cat.pages if p.id == "network")
+        net_items = [it for g in net_page.groups for it in g.items]
+        self.assertTrue(net_items)
+        self.assertTrue(all(isinstance(it, MonitorItem) for it in net_items), "Network page must be strictly read-only")
+        for it in net_items:
+            cmd_str = " ".join(it.command) if isinstance(it.command, list) else it.command
+            self.assertIn("myubuntu-dashboard", cmd_str)
+
+        dev_page = next(p for p in cat.pages if p.id == "devices")
+        dev_items = [it for g in dev_page.groups for it in g.items]
+        actions = [it for it in dev_items if isinstance(it, ActionItem)]
+        self.assertEqual([a.id for a in actions], ["devices-refresh"])
+        for it in dev_items:
+            cmd_str = " ".join(it.command) if isinstance(it.command, list) else it.command
+            self.assertIn("myubuntu-dashboard", cmd_str)
+
         if LIVE_DIAG_TOML.is_file():
             self.assertEqual(LIVE_DIAG_TOML.read_bytes(), REPO_DIAG_TOML.read_bytes())
         if LIVE_HW_TOML.is_file():
@@ -61,6 +96,10 @@ class MySettingsIntegrationTests(unittest.TestCase):
             self.assertEqual(LIVE_AUDIO_TOML.read_bytes(), REPO_AUDIO_TOML.read_bytes())
         if LIVE_STORAGE_TOML.is_file():
             self.assertEqual(LIVE_STORAGE_TOML.read_bytes(), REPO_STORAGE_TOML.read_bytes())
+        if LIVE_NET_TOML.is_file():
+            self.assertEqual(LIVE_NET_TOML.read_bytes(), REPO_NET_TOML.read_bytes())
+        if LIVE_DEVICES_TOML.is_file():
+            self.assertEqual(LIVE_DEVICES_TOML.read_bytes(), REPO_DEVICES_TOML.read_bytes())
         if LIVE_DESKTOP.is_file():
             self.assertEqual(LIVE_DESKTOP.read_bytes(), REPO_DESKTOP.read_bytes())
 
@@ -221,6 +260,7 @@ class MySettingsIntegrationTests(unittest.TestCase):
             cl_l = run_diag("clean-stale-fuse")
             self.assertEqual(cl_l[0], "Cleaned 1 zombie FUSE mount(s)")
             self.assertFalse(fake_stale.exists())
+
 
     def test_thinkpad_hw_ctl_charge_modes_and_leds_hermetic(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

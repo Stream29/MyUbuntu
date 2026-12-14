@@ -1,0 +1,53 @@
+# Unified multi-device fleet dashboard (Tailscale + libvirt VM + Kodex + live/cached resources per device).
+
+[[pages]]
+id = "devices"
+title = "Devices"
+icon = "computer-symbolic"
+order = 18
+
+[[pages.groups]]
+id = "fleet-controls"
+title = "Fleet Summary"
+description = "Local connectivity updates automatically; remote CPU, memory, disk, battery, and temperature probe only on demand."
+order = 10
+
+[[pages.groups.items]]
+id = "devices-refresh"
+type = "action"
+title = "Remote Metrics Snapshot"
+subtitle = "Concurrently probe online remote hosts, running VMs, and Kodex status (read-only)"
+icon = "view-refresh-symbolic"
+button_label = "Refresh"
+order = 10
+command = ["/bin/sh", "-c", "exec \"$HOME/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/myubuntu-dashboard\" refresh"]
+
+[[pages.groups.items]]
+id = "devices-kodex"
+type = "monitor"
+title = "Kodex Environments"
+subtitle = "Cached online status of registered Kodex execution environments"
+icon = "utilities-terminal-symbolic"
+interval_ms = 30000
+timeout_ms = 2500
+order = 20
+command = ["/bin/sh", "-c", "exec \"$HOME/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/myubuntu-dashboard\" kodex"]
+
+[[pages.groups]]
+id = "fleet-devices"
+title = "Device Fleet"
+description = "Per-device Tailscale reachability, VM state, Kodex status, and live or cached hardware telemetry."
+order = 20
+
+[[pages.groups.items]]
+id = "devices-fleet"
+type = "monitor"
+title = "All Devices"
+subtitle = "Unified per-device connectivity and hardware metrics"
+icon = "network-server-symbolic"
+interval_ms = 2000
+timeout_ms = 950
+list_view = true
+expanded = true
+order = 10
+command = ["/bin/sh", "-c", "exec \"$HOME/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/myubuntu-dashboard\" fleet"]

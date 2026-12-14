@@ -1,0 +1,46 @@
+#!/usr/bin/python3
+"""Zero-overlap network stack and unified multi-device fleet CLI for MySettings."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+
+_LIB_DIR = Path(__file__).resolve().parent.parent / "lib"
+if str(_LIB_DIR) not in sys.path:
+    sys.path.insert(0, str(_LIB_DIR))
+
+from myubuntu_dashboard.devices import (  # noqa: E402
+    cmd_fleet,
+    cmd_kodex,
+    cmd_refresh,
+)
+from myubuntu_dashboard.network import (  # noqa: E402
+    cmd_links,
+    cmd_mihomo,
+    cmd_tailnet,
+    cmd_traffic,
+)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    mode = args[0] if args else ""
+    dispatch = {
+        "traffic": cmd_traffic,
+        "links": cmd_links,
+        "mihomo": cmd_mihomo,
+        "tailnet": cmd_tailnet,
+        "fleet": cmd_fleet,
+        "kodex": cmd_kodex,
+        "refresh": cmd_refresh,
+    }
+    fn = dispatch.get(mode)
+    if fn is None:
+        print(f"Usage: myubuntu-dashboard <{'|'.join(dispatch)}>", file=sys.stderr)
+        return 2
+    return fn()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
