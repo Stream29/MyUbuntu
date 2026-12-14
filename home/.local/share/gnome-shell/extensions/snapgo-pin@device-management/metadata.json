@@ -1,0 +1,10 @@
+{
+  "uuid": "snapgo-pin@device-management",
+  "name": "Snapgo Pin Helper",
+  "description": "Manages native Wayland Snapgo pin windows (always on top, sticky across workspaces, initial placement, and temporary tucking beneath Snapgo capture overlays) over private D-Bus connections.",
+  "shell-version": [
+    "50",
+    "51"
+  ],
+  "version": 1
+}

@@ -10,3 +10,6 @@
 [submodule "rnote"]
 	path = rnote
 	url = git@github.com:Stream29/rnote.git
+[submodule "snapgo"]
+	path = snapgo
+	url = git@github.com:Stream29/snapgo.git

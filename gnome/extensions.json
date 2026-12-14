@@ -66,6 +66,18 @@
       "notes": "Repository-maintained under home/.local/share/gnome-shell/extensions/lid-window-suspend@device-management/; parks windows on an empty workspace (and temporarily minimizes sticky normal windows) when logind LidClosed=true without an external monitor or ScreenShield so Mutter emits Wayland XDG_TOPLEVEL_STATE_SUSPENDED while Caffeine keeps S0 awake."
     },
     {
+      "uuid": "snapgo-pin@device-management",
+      "name": "Snapgo Pin Helper",
+      "scope": "user",
+      "enabled": true,
+      "session_mode": false,
+      "version": 1,
+      "shell_version": ["50", "51"],
+      "url": null,
+      "settings_schema": null,
+      "notes": "Repository-maintained under home/.local/share/gnome-shell/extensions/snapgo-pin@device-management/; exports org.snapgo.Pin1 on a private session bus connection so native Wayland Snapgo pins stay above, sticky across workspaces, accurately placed, and tucked underneath Snapgo capture overlays."
+    },
+    {
       "uuid": "pin-window@eltaweel068",
       "name": "Pin Window",
       "scope": "user",
