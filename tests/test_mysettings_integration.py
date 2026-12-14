@@ -261,6 +261,87 @@ class MySettingsIntegrationTests(unittest.TestCase):
             self.assertEqual(cl_l[0], "Cleaned 1 zombie FUSE mount(s)")
             self.assertFalse(fake_stale.exists())
 
+            # 11. Swap compression auto-detection (zswap active, zswap idle, zram fallback, inactive)
+            if str(MYSETTINGS_ROOT) not in sys.path:
+                sys.path.insert(0, str(MYSETTINGS_ROOT))
+            from mysettings.runner import parse_monitor_output
+
+            def run_swap_raw(custom_root: Path) -> str:
+                e2 = env.copy()
+                e2["SYS_DIAG_ROOT"] = str(custom_root)
+                r = subprocess.run(
+                    [sys.executable, str(SYS_DIAG_BIN), "swap-compression"],
+                    env=e2,
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                )
+                return r.stdout
+
+            # 11a. Active zswap with compressed pages + backing swap files
+            r_zs = Path(tmp) / "fs_zswap"
+            zp = r_zs / "sys" / "module" / "zswap" / "parameters"
+            zp.mkdir(parents=True)
+            (zp / "enabled").write_text("Y\n", encoding="utf-8")
+            (zp / "compressor").write_text("zstd\n", encoding="utf-8")
+            (zp / "max_pool_percent").write_text("30\n", encoding="utf-8")
+            (zp / "accept_threshold_percent").write_text("90\n", encoding="utf-8")
+            (zp / "shrinker_enabled").write_text("Y\n", encoding="utf-8")
+            (r_zs / "proc").mkdir(parents=True)
+            (r_zs / "proc" / "meminfo").write_text(
+                "MemTotal:       33554432 kB\n"
+                "SwapTotal:      67108864 kB\n"
+                "SwapFree:       63963136 kB\n"
+                "Zswap:           1048576 kB\n"
+                "Zswapped:        3145728 kB\n",
+                encoding="utf-8",
+            )
+            (r_zs / "proc" / "swaps").write_text(
+                "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+                "/swapfile                               file\t\t33554432\t3145728\t\t50\n"
+                "/swap-hibernate.img                     file\t\t33554432\t0\t\t10\n",
+                encoding="utf-8",
+            )
+            raw_zs = run_swap_raw(r_zs)
+            self.assertNotIn("\u00b7", raw_zs)
+            self.assertNotIn(" | ", raw_zs)
+            s_zs = parse_monitor_output(raw_zs)
+            self.assertEqual(s_zs.headline, "3.00× (2.00 GiB saved)")
+            self.assertIn("zswap", [t.text for t in s_zs.tags])
+            self.assertIn("zstd", [t.text for t in s_zs.tags])
+            f_zs = {f.id: f for f in s_zs.fields}
+            self.assertIn("30% RAM cap", f_zs["pool"].value)
+            self.assertIn("3.00 GiB stored in 1.00 GiB RAM", f_zs["stored"].value)
+            self.assertIn("0 B on disk", f_zs["backing-total"].value)
+            self.assertEqual(f_zs["swap-0"].copy_value, "/swapfile")
+            self.assertEqual(f_zs["swap-1"].copy_value, "/swap-hibernate.img")
+
+            # 11b. Idle zswap (enabled=Y, no swapped pages yet)
+            (r_zs / "proc" / "meminfo").write_text(
+                "MemTotal:       33554432 kB\nSwapTotal:      33554432 kB\nSwapFree:       33554432 kB\nZswap:                 0 kB\nZswapped:              0 kB\n",
+                encoding="utf-8",
+            )
+            s_idle = parse_monitor_output(run_swap_raw(r_zs))
+            self.assertEqual(s_idle.headline, "Active (Idle)")
+            self.assertIn("zswap", [t.text for t in s_idle.tags])
+
+            # 11c. zram fallback when zswap is disabled
+            (zp / "enabled").write_text("N\n", encoding="utf-8")
+            zr_fb = r_zs / "sys" / "block" / "zram0"
+            zr_fb.mkdir(parents=True)
+            (zr_fb / "mm_stat").write_text("3221225472 1000000000 1073741824 4000000000 1073741824 512 0 0\n", encoding="utf-8")
+            raw_zfb = run_swap_raw(r_zs)
+            self.assertNotIn("\u00b7", raw_zfb)
+            self.assertNotIn(" | ", raw_zfb)
+            s_zfb = parse_monitor_output(raw_zfb)
+            self.assertEqual(s_zfb.headline, "3.00× (2.00 GiB saved)")
+            self.assertIn("zram0", [t.text for t in s_zfb.tags])
+
+            # 11d. Neither zswap nor zram enabled -> Inactive
+            (zr_fb / "mm_stat").unlink()
+            s_off = parse_monitor_output(run_swap_raw(r_zs))
+            self.assertEqual(s_off.headline, "Inactive")
+            self.assertIn("Inactive", [t.text for t in s_off.tags])
 
     def test_thinkpad_hw_ctl_charge_modes_and_leds_hermetic(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

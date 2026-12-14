@@ -1,4 +1,4 @@
-# Non-overlapping ThinkPad, Lunar Lake SoC, Kernel PSI/zram, USB-C PD, and Inhibitor telemetry.
+# Non-overlapping ThinkPad, Lunar Lake SoC, Kernel PSI/zswap, USB-C PD, and Inhibitor telemetry.
 
 [[pages]]
 id = "thermals-idle"
@@ -74,7 +74,7 @@ order = 8
 [[pages.groups]]
 id = "psi-zram"
 title = "Stall Pressure & Swap Compression"
-description = "Real-time thread stall percentage (PSI) and physical RAM saved by zram compression."
+description = "Real-time thread stall percentage (PSI) and active zswap or zram swap compression."
 order = 10
 
 [[pages.groups.items]]
@@ -93,14 +93,14 @@ order = 10
 command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "psi"]
 
 [[pages.groups.items]]
-id = "zram-compression"
+id = "swap-compression"
 type = "monitor"
-title = "zram Swap Compression"
-subtitle = "Effective compression ratio and net physical RAM saved"
+title = "Swap Compression"
+subtitle = "Active zswap or zram compression ratio, pool usage, and backing swap"
 icon = "drive-multidisk-symbolic"
 interval_ms = 2000
 order = 20
-command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "zram"]
+command = ["/home/stream/ACodeSpace/push/DeviceManagement/MyUbuntu/bin/system-diagnostics", "swap-compression"]
 
 [[pages]]
 id = "hardware"

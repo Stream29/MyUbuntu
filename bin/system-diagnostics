@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Zero-overlap hardware & kernel diagnostics for MySettings (ThinkPad fan, C-states/RC6, PSI, zram, USB-C PD, sleep inhibitors)."""
+"""Zero-overlap hardware & kernel diagnostics for MySettings (ThinkPad fan, C-states/RC6, PSI, zswap/zram, USB-C PD, sleep inhibitors)."""
 
 from __future__ import annotations
 
@@ -16,6 +16,50 @@ import sys
 import time
 
 _BRACKET_RE = re.compile(r"\[([^\]]+)\]")
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_IEC_UNITS = ("B", "KiB", "MiB", "GiB", "TiB", "PiB")
+
+
+def _clean_single_line(raw: str) -> str:
+    return " ".join(_CTRL_RE.sub(" ", raw).split())
+
+
+def _fmt_iec(val: float) -> str:
+    mag = abs(float(val))
+    sign = "-" if val < 0 else ""
+    tier = 0
+    while tier < len(_IEC_UNITS) - 1 and mag >= 1024.0:
+        mag /= 1024.0
+        tier += 1
+    if tier == 0:
+        num = f"{round(mag)}"
+    elif mag < 10.0:
+        num = f"{mag:.2f}"
+    elif mag < 100.0:
+        num = f"{mag:.1f}"
+    else:
+        num = f"{mag:.0f}"
+    return f"{sign}{num} {_IEC_UNITS[tier]}"
+
+
+def _emit_field(field_id: str, label: str, value: str, copy_value: str = "") -> None:
+    fid = _clean_single_line(field_id)
+    lbl = _clean_single_line(label)
+    val = _clean_single_line(value)
+    if not (fid and lbl and val):
+        return
+    cols = [fid, lbl, val]
+    cp = _clean_single_line(copy_value)
+    if cp:
+        cols.append(cp)
+    print("@field " + "\t".join(cols))
+
+
+def _emit_tag(text: str, style: str = "dim") -> None:
+    txt = _clean_single_line(text)
+    if not txt:
+        return
+    print("@tag " + "\t".join([txt, _clean_single_line(style)]))
 
 
 def _fs_root() -> Path:
@@ -292,6 +336,170 @@ def cmd_psi() -> int:
     )
     print(f"@value {peak:.2f}")
     _emit_series(ring)
+    return 0
+
+
+def _parse_meminfo_bytes(root: Path) -> dict[str, int]:
+    raw = _read_text(root / "proc" / "meminfo") or ""
+    vals: dict[str, int] = {}
+    for line in raw.splitlines():
+        if ":" not in line:
+            continue
+        k, rest = line.split(":", 1)
+        toks = rest.split()
+        if not toks:
+            continue
+        try:
+            num = int(toks[0])
+        except ValueError:
+            continue
+        unit = toks[1].lower() if len(toks) >= 2 else ""
+        vals[k.strip()] = num * 1024 if unit == "kb" else num
+    return vals
+
+
+def _parse_proc_swaps(root: Path) -> list[tuple[str, str, int, int, int]]:
+    raw = _read_text(root / "proc" / "swaps") or ""
+    swaps: list[tuple[str, str, int, int, int]] = []
+    for line in raw.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        fname = _unescape_mount_path(parts[0])
+        stype = parts[1]
+        try:
+            size_b = int(parts[2]) * 1024
+            used_b = int(parts[3]) * 1024
+            prio = int(parts[4])
+        except ValueError:
+            continue
+        swaps.append((fname, stype, size_b, used_b, prio))
+    swaps.sort(key=lambda item: (-item[4], item[0]))
+    return swaps
+
+
+def _emit_backing_swap_fields(swaps: list[tuple[str, str, int, int, int]]) -> None:
+    for idx, (fname, _stype, size_b, used_b, prio) in enumerate(swaps):
+        lbl = "Backing Swap" if len(swaps) == 1 else f"Backing Swap {idx + 1}"
+        val = f"{fname} ({_fmt_iec(used_b)} / {_fmt_iec(size_b)}, priority {prio})"
+        _emit_field(f"swap-{idx}", lbl, val, fname)
+
+
+def cmd_swap_compression() -> int:
+    """Auto-detect active zswap or zram swap compression with structured fields."""
+    root = _fs_root()
+    zswap_params = root / "sys" / "module" / "zswap" / "parameters"
+    enabled_raw = (_read_text(zswap_params / "enabled") or "").strip().lower()
+    zswap_on = enabled_raw in ("y", "1", "true")
+    zram_raw = _read_text(root / "sys" / "block" / "zram0" / "mm_stat")
+    swaps = _parse_proc_swaps(root)
+
+    if zswap_on:
+        meminfo = _parse_meminfo_bytes(root)
+        mem_total_b = meminfo.get("MemTotal", 0)
+        pool_b = meminfo.get("Zswap", 0)
+        orig_b = meminfo.get("Zswapped", 0)
+        swap_total_b = meminfo.get("SwapTotal", 0)
+        swap_free_b = meminfo.get("SwapFree", 0)
+        swap_used_b = max(0, swap_total_b - swap_free_b)
+        disk_spill_b = max(0, swap_used_b - orig_b)
+
+        compressor = _clean_single_line(_read_text(zswap_params / "compressor") or "unknown")
+        zpool = _clean_single_line(_read_text(zswap_params / "zpool") or "")
+        max_pool_pct = _read_int(zswap_params / "max_pool_percent")
+        accept_pct = _read_int(zswap_params / "accept_threshold_percent")
+        shrinker_raw = (_read_text(zswap_params / "shrinker_enabled") or "").strip().lower()
+        shrinker_on = shrinker_raw in ("y", "1", "true") if shrinker_raw else None
+
+        if orig_b > 0 and pool_b > 0:
+            ratio = orig_b / pool_b
+            net_saved_b = orig_b - pool_b
+            if net_saved_b > 0:
+                print(f"{ratio:.2f}× ({_fmt_iec(net_saved_b)} saved)")
+            else:
+                print(f"{ratio:.2f}× ({_fmt_iec(pool_b)} pool)")
+        elif orig_b > 0:
+            print(f"{_fmt_iec(orig_b)} compressed")
+        else:
+            print("Active (Idle)")
+
+        _emit_tag("zswap", "success")
+        if compressor and compressor != "unknown":
+            _emit_tag(compressor, "accent")
+        if shrinker_on is True:
+            _emit_tag("Shrinker On", "dim")
+        elif shrinker_on is False:
+            _emit_tag("Shrinker Off", "dim")
+        if zram_raw:
+            _emit_tag("zram0 Active", "warning")
+
+        if mem_total_b > 0 and max_pool_pct is not None and max_pool_pct > 0:
+            pool_cap_b = int(mem_total_b * (max_pool_pct / 100.0))
+            _emit_field("pool", "Pool Usage", f"{_fmt_iec(pool_b)} / {_fmt_iec(pool_cap_b)} ({max_pool_pct}% RAM cap)")
+        else:
+            _emit_field("pool", "Pool Usage", _fmt_iec(pool_b))
+
+        if orig_b > 0:
+            _emit_field("stored", "Compressed Pages", f"{_fmt_iec(orig_b)} stored in {_fmt_iec(pool_b)} RAM")
+            if pool_b > 0:
+                ratio = orig_b / pool_b
+                net_saved_b = orig_b - pool_b
+                if net_saved_b > 0:
+                    _emit_field("saved", "RAM Saved", f"{_fmt_iec(net_saved_b)} ({ratio:.2f}× ratio)")
+                else:
+                    _emit_field("saved", "Compression Ratio", f"{ratio:.2f}× (no net RAM saved yet)")
+        else:
+            _emit_field("stored", "Compressed Pages", "0 B (no pages swapped yet)")
+
+        if swap_total_b > 0:
+            _emit_field(
+                "backing-total",
+                "Backing Swap Used",
+                f"{_fmt_iec(swap_used_b)} / {_fmt_iec(swap_total_b)} ({_fmt_iec(disk_spill_b)} on disk)",
+            )
+
+        policy_bits: list[str] = []
+        if zpool:
+            policy_bits.append(f"{zpool} pool")
+        if max_pool_pct is not None:
+            policy_bits.append(f"max {max_pool_pct}% RAM")
+        if accept_pct is not None:
+            policy_bits.append(f"accept {accept_pct}%")
+        if shrinker_on is True:
+            policy_bits.append("shrinker enabled")
+        elif shrinker_on is False:
+            policy_bits.append("shrinker disabled")
+        if policy_bits:
+            _emit_field("policy", "Policy", ", ".join(policy_bits))
+
+        _emit_backing_swap_fields(swaps)
+        return 0
+
+    if zram_raw:
+        cols = [int(x) for x in zram_raw.split()]
+        orig = cols[0] if len(cols) > 0 else 0
+        mem_used = cols[2] if len(cols) > 2 else 0
+        same_pages = cols[5] if len(cols) > 5 else 0
+
+        if orig <= 0 or mem_used <= 0:
+            print("Active (Idle)")
+            _emit_tag("zram0", "success")
+            _emit_field("stored", "Compressed Pages", "0 B (no pages swapped yet)")
+        else:
+            ratio = orig / mem_used
+            net_saved = max(0, orig - mem_used)
+            print(f"{ratio:.2f}× ({_fmt_iec(net_saved)} saved)")
+            _emit_tag("zram0", "success")
+            _emit_field("stored", "Compressed Pages", f"{_fmt_iec(orig)} stored in {_fmt_iec(mem_used)} RAM")
+            _emit_field("saved", "RAM Saved", f"{_fmt_iec(net_saved)} ({ratio:.2f}× ratio)")
+            _emit_field("zero-pages", "Zero-Filled Pages", f"{same_pages:,}")
+        _emit_backing_swap_fields(swaps)
+        return 0
+
+    print("Inactive")
+    print("Neither zswap nor zram0 is enabled")
+    _emit_tag("Inactive", "dim")
+    _emit_backing_swap_fields(swaps)
     return 0
 
 
@@ -903,6 +1111,8 @@ def main(argv: list[str] | None = None) -> int:
         "throttle": cmd_throttle,
         "cstate": cmd_cstate,
         "psi": cmd_psi,
+        "swap-compression": cmd_swap_compression,
+        "zswap": cmd_swap_compression,
         "zram": cmd_zram,
         "usbc": cmd_usbc,
         "pci-pm": cmd_pci_pm,
