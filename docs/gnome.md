@@ -4,6 +4,8 @@
 
 ## 文件组成
 
+- [DesktopUse 免注销更新与恢复](gnome-desktop-use-reload.md)：日常桥层更新、v1 → v2 一次性迁移和运行版本核验。
+
 - [`../gnome/dconf-settings.ini`](../gnome/dconf-settings.ini)：经脱敏与筛选的 `dconf` 关键配置（`dconf load /` 兼容格式）。
 - [`../gnome/extensions.json`](../gnome/extensions.json)：用户扩展（`~/.local/share/gnome-shell/extensions/`）与系统扩展（`/usr/share/gnome-shell/extensions/`）清单。
 - [`../gnome/patches/ubuntu-appindicators.patch`](../gnome/patches/ubuntu-appindicators.patch)：`/usr/share/gnome-shell/extensions/ubuntu-appindicators@ubuntu.com/` 的本地 JS 修复补丁。
