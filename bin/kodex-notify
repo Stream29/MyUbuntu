@@ -20,10 +20,10 @@ case "$event_type" in
     ' <<<"$payload")"
     body=$'assistant_message\n\n'"${message:-Turn complete}"
     ;;
-  stop_request_user_input)
+  ask_user_created)
     questions="$(/usr/bin/jq -r '
       [
-        .requests[]?.arguments.questions[]?
+        .entry.questions.questions[]?
         | "- "
           + (if (.header // "") == ""
              then (.question // "未提供问题")
@@ -35,16 +35,7 @@ case "$event_type" in
              end)
       ] | join("\n")
     ' <<<"$payload")"
-    body=$'request_user_input\n\n'"${questions:-请打开 Kodex 查看具体问题}"
-    ;;
-  stop_suggest_subagent)
-    tasks="$(/usr/bin/jq -r '
-      [
-        .requests[]?.arguments.tasks[]?
-        | "- " + (.name // "未命名任务") + ": " + (.prompt // "未提供任务描述")
-      ] | join("\n")
-    ' <<<"$payload")"
-    body=$'suggest_subagent\n\n'"${tasks:-请打开 Kodex 查看具体任务}"
+    body=$'ask_user_created\n\n'"${questions:-请打开 Kodex 查看具体问题}"
     ;;
   stop_unhandled_error|unhandled_error)
     message="$(/usr/bin/jq -r '.message // ""' <<<"$payload")"
