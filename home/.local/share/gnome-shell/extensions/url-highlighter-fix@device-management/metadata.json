@@ -1,0 +1,10 @@
+{
+  "uuid": "url-highlighter-fix@device-management",
+  "name": "URL Highlighter Performance Fix",
+  "description": "Replace GNOME Shell URLHighlighter._findUrlAtPos() O(N^2) character scan with O(1) Pango layout hit-testing so long notification bodies do not freeze gnome-shell on pointer motion.",
+  "shell-version": [
+    "50",
+    "51"
+  ],
+  "version": 1
+}

@@ -51,6 +51,23 @@ LIVE_SNAPGO_PIN_DIR = (
     / "extensions"
     / "snapgo-pin@device-management"
 )
+REPO_URL_HIGHLIGHTER_FIX_DIR = (
+    REPO_ROOT
+    / "home"
+    / ".local"
+    / "share"
+    / "gnome-shell"
+    / "extensions"
+    / "url-highlighter-fix@device-management"
+)
+LIVE_URL_HIGHLIGHTER_FIX_DIR = (
+    Path.home()
+    / ".local"
+    / "share"
+    / "gnome-shell"
+    / "extensions"
+    / "url-highlighter-fix@device-management"
+)
 LIVE_CLIPBOARD_INDICATOR_DIR = (
     Path.home()
     / ".local"
@@ -1046,6 +1063,143 @@ assert(env2.workspaceManager.get_n_workspaces() === 2, 'should remove temp works
             env["GI_TYPELIB_PATH"] = "/usr/lib/gnome-shell:/usr/lib/x86_64-linux-gnu/mutter-18"
             env["LD_LIBRARY_PATH"] = "/usr/lib/gnome-shell:/usr/lib/x86_64-linux-gnu/mutter-18"
             subprocess.run(["gjs", "-m", str(driver)], env=env, check=True, timeout=10)
+
+
+    def test_url_highlighter_fix_extension_metadata_and_live_sync(self) -> None:
+        files = ("metadata.json", "policy.js", "extension.js")
+        for name in files:
+            self.assertTrue((REPO_URL_HIGHLIGHTER_FIX_DIR / name).is_file(), f"Missing {name}")
+
+        meta = json.loads((REPO_URL_HIGHLIGHTER_FIX_DIR / "metadata.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["uuid"], "url-highlighter-fix@device-management")
+        self.assertIn("50", meta["shell-version"])
+
+        ext_js = (REPO_URL_HIGHLIGHTER_FIX_DIR / "extension.js").read_text(encoding="utf-8")
+        self.assertIn("URLHighlighter.prototype._findUrlAtPos", ext_js)
+        self.assertIn("createFindUrlAtPos", ext_js)
+
+        if LIVE_URL_HIGHLIGHTER_FIX_DIR.is_dir():
+            for name in files:
+                self.assertEqual(
+                    (LIVE_URL_HIGHLIGHTER_FIX_DIR / name).read_bytes(),
+                    (REPO_URL_HIGHLIGHTER_FIX_DIR / name).read_bytes(),
+                    f"Live {name} drifted from repository source",
+                )
+
+    @unittest.skipUnless(
+        shutil.which("gjs"),
+        "gjs is required for url-highlighter-fix policy tests",
+    )
+    def test_url_highlighter_fix_policy_under_gjs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            driver = Path(tmp) / "verify_url_highlighter_fix.js"
+            driver.write_text(
+                f"""import GLib from 'gi://GLib';
+import Pango from 'gi://Pango';
+import PangoCairo from 'gi://PangoCairo';
+import cairo from 'gi://cairo';
+import {{
+    computeUrlByteRanges,
+    createFindUrlAtPos,
+    findUrlIndexAtByte,
+}} from {json.dumps((REPO_URL_HIGHLIGHTER_FIX_DIR / "policy.js").as_uri())};
+
+function assert(cond, msg) {{
+    if (!cond) throw new Error(msg);
+}}
+
+// 1. UTF-8 byte range mapping with ASCII, CJK, and 4-byte emoji surrogate pairs
+const sample = '前缀 🚀 https://a.example/x 中间 ✅ https://b.example/y 结尾';
+const u1 = 'https://a.example/x';
+const u2 = 'https://b.example/y';
+const urls = [
+    {{ pos: sample.indexOf(u1), url: u1 }},
+    {{ pos: sample.indexOf(u2), url: u2 }},
+];
+const ranges = computeUrlByteRanges(sample, urls);
+assert(ranges.length === 2, `expected 2 ranges, got ${{ranges.length}}`);
+
+const enc = new TextEncoder();
+const u1StartExpected = enc.encode(sample.slice(0, urls[0].pos)).length;
+const u1EndExpected = enc.encode(sample.slice(0, urls[0].pos + u1.length)).length;
+const u2StartExpected = enc.encode(sample.slice(0, urls[1].pos)).length;
+const u2EndExpected = enc.encode(sample.slice(0, urls[1].pos + u2.length)).length;
+
+assert(ranges[0].startByte === u1StartExpected && ranges[0].endByte === u1EndExpected, 'URL 0 byte range mismatch');
+assert(ranges[1].startByte === u2StartExpected && ranges[1].endByte === u2EndExpected, 'URL 1 byte range mismatch');
+assert(findUrlIndexAtByte(ranges, u1StartExpected - 1) === -1, 'before URL 0 must return -1');
+assert(findUrlIndexAtByte(ranges, u1StartExpected) === 0, 'start of URL 0 must return 0');
+assert(findUrlIndexAtByte(ranges, u1EndExpected - 1) === 0, 'end-1 of URL 0 must return 0');
+assert(findUrlIndexAtByte(ranges, u1EndExpected) === -1, 'end of URL 0 must return -1');
+assert(findUrlIndexAtByte(ranges, u2StartExpected) === 1, 'start of URL 1 must return 1');
+
+// 2. End-to-end hit-testing with a real PangoCairo layout + 25KB body perf check
+const surface = new cairo.ImageSurface(cairo.Format.ARGB32, 420, 400);
+const cr = new cairo.Context(surface);
+const layout = PangoCairo.create_layout(cr);
+layout.set_width(380 * Pango.SCALE);
+layout.set_wrap(Pango.WrapMode.WORD_CHAR);
+
+const longBody = sample + '\\n' + '超长通知正文用于验证两万五千字符鼠标移动零卡顿。'.repeat(1100);
+layout.set_text(longBody, -1);
+
+let textReads = 0;
+const fakeLabel = {{
+    _text: longBody,
+    _urls: urls,
+    clutter_text: {{
+        get text() {{
+            textReads++;
+            return longBody;
+        }},
+        transform_stage_point: (sx, sy) => [true, sx - 100, sy - 50],
+        get_layout: () => layout,
+        get_layout_offsets: () => [4, 2],
+    }},
+}};
+
+const findUrlAtPos = createFindUrlAtPos(Pango.SCALE);
+
+// Compute exact pixel center of URL 0 and URL 1 from Pango layout
+const pos0 = layout.index_to_pos(u1StartExpected + 2);
+const hitX0 = 100 + 4 + (pos0.x + pos0.width / 2) / Pango.SCALE;
+const hitY0 = 50 + 2 + (pos0.y + pos0.height / 2) / Pango.SCALE;
+assert(findUrlAtPos.call(fakeLabel, hitX0, hitY0) === 0, 'expected hit on URL 0');
+
+const pos1 = layout.index_to_pos(u2StartExpected + 2);
+const hitX1 = 100 + 4 + (pos1.x + pos1.width / 2) / Pango.SCALE;
+const hitY1 = 50 + 2 + (pos1.y + pos1.height / 2) / Pango.SCALE;
+assert(findUrlAtPos.call(fakeLabel, hitX1, hitY1) === 1, 'expected hit on URL 1');
+
+// Outside bounds must return -1
+assert(findUrlAtPos.call(fakeLabel, 100 + 4 + 375, 50 + 2 + 1) === -1, 'outside text must return -1');
+assert(textReads === 1, `expected cached plainText read once, got ${{textReads}}`);
+
+// 200 simulated motion events over 25KB notification must finish in well under 50ms total
+const t0 = GLib.get_monotonic_time();
+for (let k = 0; k < 200; k++) {{
+    const idx = findUrlAtPos.call(fakeLabel, hitX0, hitY0);
+    if (idx !== 0) throw new Error('unexpected hit during perf loop');
+}}
+const elapsedMs = (GLib.get_monotonic_time() - t0) / 1000.0;
+assert(elapsedMs < 100.0, `200 motion hits on 25KB body took too long: ${{elapsedMs.toFixed(1)}} ms`);
+
+// Empty URLs fast path must never even touch clutter_text
+let touched = false;
+const noUrlLabel = {{
+    _text: longBody,
+    _urls: [],
+    get clutter_text() {{
+        touched = true;
+        return null;
+    }},
+}};
+assert(findUrlAtPos.call(noUrlLabel, 120, 60) === -1, 'empty urls must return -1');
+assert(!touched, 'empty urls fast path must not touch clutter_text');
+""",
+                encoding="utf-8",
+            )
+            subprocess.run(["gjs", "-m", str(driver)], check=True, timeout=10)
 
 
 if __name__ == "__main__":

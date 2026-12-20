@@ -78,6 +78,18 @@
       "notes": "Repository-maintained under home/.local/share/gnome-shell/extensions/snapgo-pin@device-management/; exports org.snapgo.Pin1 on a private session bus connection so native Wayland Snapgo pins stay above, sticky across workspaces, accurately placed, and tucked underneath Snapgo capture overlays."
     },
     {
+      "uuid": "url-highlighter-fix@device-management",
+      "name": "URL Highlighter Performance Fix",
+      "scope": "user",
+      "enabled": true,
+      "session_mode": false,
+      "version": 1,
+      "shell_version": ["50", "51"],
+      "url": null,
+      "settings_schema": null,
+      "notes": "Repository-maintained under home/.local/share/gnome-shell/extensions/url-highlighter-fix@device-management/; patches URLHighlighter.prototype._findUrlAtPos to short-circuit when no URLs exist and use Pango.Layout.xy_to_index() + cached UTF-8 byte ranges instead of GNOME Shell's O(N^2) clutter_text.position_to_coords() loop on pointer motion."
+    },
+    {
       "uuid": "pin-window@eltaweel068",
       "name": "Pin Window",
       "scope": "user",

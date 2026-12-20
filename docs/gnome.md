@@ -12,6 +12,7 @@
 - [`../gnome/patches/ding.patch`](../gnome/patches/ding.patch)：`/usr/share/gnome-shell/extensions/ding@rastersoft.com/`（v105）的注销关会话保护补丁。
 - [`../gnome/patches/clipboard-indicator.patch`](../gnome/patches/clipboard-indicator.patch)：`~/.local/share/gnome-shell/extensions/clipboard-indicator@tudmotu.com/`（v74）的 `disable()` 引用泄漏修复与缓存图片按需懒加载补丁。
 - [`../home/.local/share/gnome-shell/extensions/lid-window-suspend@device-management/`](../home/.local/share/gnome-shell/extensions/lid-window-suspend@device-management/)：自维护用户扩展，在 `LidClosed=true`、无外接显示器且未锁屏时自动切到空白工作区并临时最小化置顶普通窗口，触发 Mutter 原生 `set_hidden_suspended_state`（3 秒后下发 Wayland `XDG_TOPLEVEL_STATE_SUSPENDED`），开盖或接入外屏时无感恢复原工作区与焦点。
+- [`../home/.local/share/gnome-shell/extensions/url-highlighter-fix@device-management/`](../home/.local/share/gnome-shell/extensions/url-highlighter-fix@device-management/)：自维护用户扩展，覆写 `URLHighlighter.prototype._findUrlAtPos()`（`disable()` 时原样恢复），在无链接时直接返回 `-1`，有链接时改用 `Pango.Layout.xy_to_index()` 与缓存 UTF-8 字节区间做 $O(1)$ 命中，消除 GNOME Shell 50 在鼠标经过超长通知正文时逐字调用 `clutter_text.position_to_coords()` 的 $O(N^2)$ 主线程卡死。
 
 ## 关键行为与设计说明
 
