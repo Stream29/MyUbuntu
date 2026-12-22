@@ -1,0 +1,18 @@
+--- a/src/adapter.c
++++ b/src/adapter.c
+@@ -1910,8 +1910,13 @@
+ 
+ 	adapter->discovery_idle_timeout = 0;
+ 
+-	/* If we're doing filtered discovery, it must be quickly restarted */
+-	adapter->no_scan_restart_delay = !!adapter->current_discovery_filter;
++	/* Keep the normal idle discovery gap even for filtered discovery so
++	 * the kernel can run its passive accept-list scan between cycles.
++	 * Without this, clients such as Chrome WebAuthn caBLE keep the
++	 * controller scanning continuously and bonded LE HID devices cannot
++	 * reconnect after being powered off, sleeping, or resuming.
++	 */
++	adapter->no_scan_restart_delay = false;
+ 
+ 	DBG("adapter->current_discovery_filter == %d",
+ 	    !!adapter->current_discovery_filter);

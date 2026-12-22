@@ -87,3 +87,20 @@ overwriting apt-managed `/usr/lib/x86_64-linux-gnu/libfprint-2.so.2`.
 wireless `power_save` with `power-profiles-daemon` (`performance` -> `off`,
 `balanced` / `power-saver` -> `on`) on profile changes and interface `up`
 events.
+
+`etc/systemd/system/bluetooth.service.d/50-local-bluez.conf` mirrors
+`/etc/systemd/system/bluetooth.service.d/50-local-bluez.conf` (`root:root`,
+mode `0644`), overriding `bluetooth.service`'s `ExecStart` to the root-owned
+`/usr/local/libexec/bluez-local/bluetoothd` (`root:root`, mode `0755`) without
+overwriting apt-managed `/usr/libexec/bluetooth/bluetoothd`. The source patch is
+mirrored at `usr/local/libexec/bluez-local/bluez-filtered-discovery-gap.patch`
+and applied by `../bin/bluez-local-build`, which downloads and checksum-verifies
+the Ubuntu `bluez 5.85-4ubuntu0.5` source, builds with Ubuntu hardening flags and
+the live `/etc` and `/var` paths, and optionally installs the binary and drop-in
+via `run0`/`sudo` (`--install`). Only `bluetoothd` is built and installed; the
+separate tools/daemons (`client`, `tools`, `monitor`, `cups`, `mesh`, `midi`,
+`obex`) remain apt-managed. The patch keeps BlueZ's idle discovery gap for
+filtered discovery so the kernel can resume its passive accept-list scan between
+cycles and bonded LE HID devices can reconnect while Chrome WebAuthn caBLE
+discovery stays active. Rebuild and re-evaluate when the `bluez` package is
+updated.

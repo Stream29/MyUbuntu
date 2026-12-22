@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+# Build the locally patched BlueZ 5.85 bluetoothd used by bluetooth.service.
+# The apt-managed /usr/libexec/bluetooth/bluetoothd is never overwritten.
+set -euo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+MYUBUNTU_ROOT=$(cd -- "$SCRIPT_DIR/.." && pwd)
+REPO_ROOT=$(cd -- "$MYUBUNTU_ROOT/.." && pwd)
+PATCH_FILE="$MYUBUNTU_ROOT/system/usr/local/libexec/bluez-local/bluez-filtered-discovery-gap.patch"
+DROPIN_FILE="$MYUBUNTU_ROOT/system/etc/systemd/system/bluetooth.service.d/50-local-bluez.conf"
+
+DEB_VERSION="5.85-4ubuntu0.5"
+UPSTREAM_VERSION="5.85"
+MIRROR="${UBUNTU_MIRROR:-http://cn.archive.ubuntu.com/ubuntu}"
+POOL="$MIRROR/pool/main/b/bluez"
+DSC="bluez_${DEB_VERSION}.dsc"
+ORIG_TAR="bluez_${UPSTREAM_VERSION}.orig.tar.gz"
+DEBIAN_TAR="bluez_${DEB_VERSION}.debian.tar.xz"
+DSC_SHA256="a36865c9e979d1097107ffb986d16ce6276fbb34e5198c2f19d03eb525583355"
+ORIG_SHA256="7516f167f6aaabff9a48eac1515638fd349ecb884d254b558481b02520e7abe8"
+DEBIAN_SHA256="434d39c56545a7900ff451b937447a3e94ed16b4c05c500a4bfcaec5032116c7"
+
+BUILD_DIR=""
+DO_INSTALL=0
+
+usage() {
+    cat <<'EOF'
+Usage: bluez-local-build [--build-dir DIR] [--install]
+
+Download Ubuntu bluez 5.85-4ubuntu0.5 source, apply
+bluez-filtered-discovery-gap.patch, and build src/bluetoothd with Ubuntu
+hardening flags and the live /etc + /var paths.
+
+Options:
+  --build-dir DIR  Directory for source and build outputs (default: mktemp -d)
+  --install        Install the built binary and bluetooth.service drop-in, then
+                   restart bluetooth.service via run0 (or sudo). This briefly
+                   disconnects Bluetooth devices.
+  -h, --help       Show this help
+
+Environment:
+  UBUNTU_MIRROR    Ubuntu archive base URL (default: http://cn.archive.ubuntu.com/ubuntu)
+EOF
+}
+
+while (($#)); do
+    case "$1" in
+        --build-dir)
+            [[ $# -ge 2 ]] || { echo "--build-dir needs a directory" >&2; exit 2; }
+            BUILD_DIR="$2"
+            shift 2
+            ;;
+        --install)
+            DO_INSTALL=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+[[ -f "$PATCH_FILE" ]] || { echo "Missing patch: $PATCH_FILE" >&2; exit 1; }
+[[ -f "$DROPIN_FILE" ]] || { echo "Missing drop-in: $DROPIN_FILE" >&2; exit 1; }
+
+for tool in curl dpkg-source dpkg-deb dpkg-buildflags patch make gcc pkg-config; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "Missing required tool: $tool" >&2; exit 1; }
+done
+
+if [[ -z "$BUILD_DIR" ]]; then
+    BUILD_DIR=$(mktemp -d "${TMPDIR:-/tmp}/bluez-local-build.XXXXXX")
+fi
+mkdir -p "$BUILD_DIR"
+BUILD_DIR=$(cd -- "$BUILD_DIR" && pwd)
+
+fetch_checked() {
+    local name="$1" expected="$2" out="$BUILD_DIR/$1"
+    if [[ -f "$out" ]] && printf '%s  %s\n' "$expected" "$out" | sha256sum -c - >/dev/null 2>&1; then
+        return
+    fi
+    curl -fsSL --retry 3 -o "$out" "$POOL/$name"
+    printf '%s  %s\n' "$expected" "$out" | sha256sum -c -
+}
+
+fetch_checked "$DSC" "$DSC_SHA256"
+fetch_checked "$ORIG_TAR" "$ORIG_SHA256"
+fetch_checked "$DEBIAN_TAR" "$DEBIAN_SHA256"
+
+if ! pkg-config --exists dbus-1; then
+    DEPS_DIR="$BUILD_DIR/deps"
+    mkdir -p "$DEPS_DIR/deb" "$DEPS_DIR/lib" "$DEPS_DIR/pc" "$DEPS_DIR/sysroot"
+    if ! ls "$DEPS_DIR"/deb/libdbus-1-dev_*.deb >/dev/null 2>&1; then
+        (cd "$DEPS_DIR/deb" && apt-get download libdbus-1-dev >/dev/null)
+    fi
+    DEB_FILE=$(ls "$DEPS_DIR"/deb/libdbus-1-dev_*.deb | head -n 1)
+    dpkg-deb -x "$DEB_FILE" "$DEPS_DIR/sysroot"
+    MULTIARCH=$(gcc -print-multiarch)
+    LIBDBUS_SO3=$(dpkg-query -L libdbus-1-3 | awk '/\/libdbus-1\.so\.3$/{print; exit}')
+    [[ -n "$LIBDBUS_SO3" ]] || { echo "Cannot locate libdbus-1.so.3" >&2; exit 1; }
+    ln -sf "$LIBDBUS_SO3" "$DEPS_DIR/lib/libdbus-1.so"
+    SYSROOT="$DEPS_DIR/sysroot/usr"
+    cat > "$DEPS_DIR/pc/dbus-1.pc" <<EOF
+prefix=$SYSROOT
+exec_prefix=\${prefix}
+libdir=$SYSROOT/lib/$MULTIARCH
+includedir=\${prefix}/include
+datadir=\${prefix}/share
+sysconfdir=/etc
+system_bus_default_address=unix:path=/run/dbus/system_bus_socket
+system_bus_services_dir=\${datadir}/dbus-1/system-services
+session_bus_services_dir=\${datadir}/dbus-1/services
+interfaces_dir=\${datadir}/dbus-1/interfaces
+Name: dbus
+Description: Free desktop message bus
+Version: 1.16.2
+Libs: -L$DEPS_DIR/lib -ldbus-1
+Cflags: -I\${includedir}/dbus-1.0 -I\${libdir}/dbus-1.0/include
+EOF
+    export PKG_CONFIG_PATH="$DEPS_DIR/pc${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+fi
+
+SRC_DIR="$BUILD_DIR/bluez-${UPSTREAM_VERSION}"
+rm -rf "$SRC_DIR"
+(
+    cd "$BUILD_DIR"
+    dpkg-source -x "$BUILD_DIR/$DSC" "$SRC_DIR" >/dev/null
+)
+
+cd "$SRC_DIR"
+patch -p1 --batch --forward < "$PATCH_FILE"
+
+HB_CFLAGS=$(DEB_BUILD_MAINT_OPTIONS='hardening=+all' dpkg-buildflags --get CFLAGS)
+HB_CPPFLAGS=$(DEB_BUILD_MAINT_OPTIONS='hardening=+all' dpkg-buildflags --get CPPFLAGS)
+HB_LDFLAGS=$(DEB_BUILD_MAINT_OPTIONS='hardening=+all' dpkg-buildflags --get LDFLAGS)
+
+if ! ./configure \
+    --prefix=/usr \
+    --sysconfdir=/etc \
+    --localstatedir=/var \
+    --runstatedir=/run \
+    --libexecdir=/usr/libexec \
+    --with-dbusconfdir=/usr/share \
+    --with-udevdir=/usr/lib/udev \
+    --enable-threads \
+    --enable-udev \
+    --enable-debug \
+    --enable-nfc \
+    --enable-experimental \
+    --enable-deprecated \
+    --enable-health \
+    --enable-sixaxis \
+    --enable-hid2hci \
+    --disable-backtrace \
+    --disable-library \
+    --disable-test \
+    --disable-testing \
+    --disable-systemd \
+    --disable-cups \
+    --disable-mesh \
+    --disable-midi \
+    --disable-obex \
+    --disable-client \
+    --disable-tools \
+    --disable-monitor \
+    --disable-datafiles \
+    --disable-manpages \
+    CFLAGS="$HB_CFLAGS -fPIE -DFIRMWARE_DIR=/lib/firmware" \
+    CPPFLAGS="$HB_CPPFLAGS" \
+    LDFLAGS="$HB_LDFLAGS -pie" > "$BUILD_DIR/configure.log" 2>&1; then
+    tail -n 60 "$BUILD_DIR/configure.log" >&2
+    exit 1
+fi
+
+if ! make -j"$(nproc)" src/builtin.h src/bluetoothd > "$BUILD_DIR/build.log" 2>&1; then
+    tail -n 60 "$BUILD_DIR/build.log" >&2
+    exit 1
+fi
+
+BUILT="$SRC_DIR/src/bluetoothd"
+"$BUILT" --version
+sha256sum "$BUILT"
+echo "Build directory: $BUILD_DIR"
+
+if [[ "$DO_INSTALL" -eq 0 ]]; then
+    echo "To install, rerun with --install (requires run0 or sudo)."
+    exit 0
+fi
+
+install_cmd=(
+    bash -c '
+        set -euo pipefail
+        bin="$1"
+        dropin="$2"
+        install -d -o root -g root -m 0755 /usr/local/libexec/bluez-local
+        install -o root -g root -m 0755 "$bin" /usr/local/libexec/bluez-local/bluetoothd
+        install -d -o root -g root -m 0755 /etc/systemd/system/bluetooth.service.d
+        install -o root -g root -m 0644 "$dropin" /etc/systemd/system/bluetooth.service.d/50-local-bluez.conf
+        systemctl daemon-reload
+        systemctl restart bluetooth.service
+    ' _
+    "$BUILT"
+    "$DROPIN_FILE"
+)
+
+if [[ "$(id -u)" -eq 0 ]]; then
+    "${install_cmd[@]}"
+elif command -v run0 >/dev/null 2>&1; then
+    run0 "${install_cmd[@]}"
+elif command -v sudo >/dev/null 2>&1; then
+    sudo "${install_cmd[@]}"
+else
+    echo "Install requested but neither run0 nor sudo is available" >&2
+    exit 1
+fi
